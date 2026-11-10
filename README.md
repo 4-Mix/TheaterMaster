@@ -82,6 +82,21 @@ poi rilancia la build con **Run workflow**.
    Quando tocca a te l'app si ferma: dì la battuta e tocca **Fatto, avanti**.
    **Suggerimento** mostra la tua battuta; toccare una battuta nella lista ti porta lì.
 
+### Scegliere le scene
+Il formato principale è `#SCENA 1 - INTRO#` (titolo tra due cancelletti). L'app riconosce anche
+intestazioni senza cancelletti come `ATTO I`, `SCENA 2`, `Scena II: La cucina`, `ATTO I - SCENA 1`
+e divide il copione in scene. Nella schermata di prova il pulsante **Scene** apre l'elenco con le
+caselle da spuntare (puoi sceglierne anche più di una) e, per ognuna, quante righe ha e quante sono tue.
+Se non trova intestazioni, tratta tutto il copione come un'unica scena.
+
+### Cambiare le voci (donna / uomo)
+Il pulsante **Voci** mostra tutti i personaggi tranne il tuo.
+- **Donna / Uomo** regola il tono della voce (più acuto o più grave). All'inizio l'app tira a indovinare
+  dal nome (quelli che finiscono per "A" sono Donna): correggi dove serve.
+- Se il telefono ha **più voci italiane** installate compare anche il menu **Voce**: Android non dice
+  se una voce è maschile o femminile, quindi le trovi come "Voce 1", "Voce 2"... e le provi con **Ascolta**.
+- Le scelte vengono ricordate per nome del personaggio, anche se riapri lo stesso copione.
+
 **Se compare "Voce italiana non disponibile":** Impostazioni → Gestione generale (o Sistema) →
 Sintesi vocale → scarica i dati della voce italiana.
 
@@ -89,6 +104,19 @@ Sintesi vocale → scarica i dati della voce italiana.
 selezionare del testo nel PDF dal computer: se non ci riesci, serve l'OCR e possiamo aggiungerlo.
 
 ---
+
+## Formato del copione
+- Ogni battuta inizia con il **nome del personaggio in MAIUSCOLO** seguito da due punti:
+  `ANGUS: Essere o non essere...`. Scrivere il nome in maiuscolo evita che una frase con i due punti
+  nel testo ("...è il problema: se sia...") venga scambiata per un personaggio.
+- Le righe che nel PDF vanno a capo vengono riunite alla battuta precedente.
+- Il testo tra parentesi è un'azione: si vede in corsivo e non viene letto dalla voce.
+- Le scene sono segnate con `#SCENA 1 - TITOLO#`.
+
+## Icona
+L'icona è un fumetto color crema con una stella dorata su fondo bordeaux. È già inclusa nel progetto
+(icona adattiva per Android 8+ e PNG per le versioni precedenti). Per cambiarla basta sostituire i
+file in `app/src/main/res/mipmap-*` e `app/src/main/res/drawable/ic_launcher_foreground.xml`.
 
 ## Modificare l'app in seguito
 Per cambiare il codice non serve nessun programma: apri un file nel repository su GitHub
