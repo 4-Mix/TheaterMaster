@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- fumetto -->
+    <path
+        android:fillColor="#F7EBD3"
+        android:pathData="M36,31 H72 A8,8 0 0 1 80,39 V58 A8,8 0 0 1 72,66 H54 L42,78 V66 H36 A8,8 0 0 1 28,58 V39 A8,8 0 0 1 36,31 Z" />
+
+    <!-- righe di testo -->
+    <path
+        android:fillColor="#6B1A2B"
+        android:pathData="M37.7,40 H60.3 A1.7,1.7 0 0 1 60.3,43.4 H37.7 A1.7,1.7 0 0 1 37.7,40 Z" />
+    <path
+        android:fillColor="#6B1A2B"
+        android:pathData="M37.7,47.5 H60.3 A1.7,1.7 0 0 1 60.3,50.9 H37.7 A1.7,1.7 0 0 1 37.7,47.5 Z" />
+    <path
+        android:fillColor="#6B1A2B"
+        android:pathData="M37.7,55 H66.3 A1.7,1.7 0 0 1 66.3,58.4 H37.7 A1.7,1.7 0 0 1 37.7,55 Z" />
+
+    <!-- stella dorata -->
+    <path
+        android:fillColor="#E8B64A"
+        android:pathData="M73,27.5 L75.1,32.4 L80.4,32.9 L76.4,36.4 L77.6,41.6 L73,38.9 L68.4,41.6 L69.6,36.4 L65.6,32.9 L70.9,32.4 Z" />
+</vector>
