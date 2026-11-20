@@ -1,7 +1,8 @@
 # Impara il copione – compilare l'APK con GitHub (senza Android Studio)
 
-App Android che legge un copione in PDF (`PERSONAGGIO: battuta (azione)`), ti fa scegliere il
-personaggio e fa recitare le altre parti alla voce sintetica di Android.
+App Android che legge un copione (PDF o .txt, formato `PERSONAGGIO: battuta (azione)`), lo conserva
+nella memoria del telefono, ti fa scegliere il personaggio e fa recitare le altre parti alla voce
+sintetica di Android. Include l'**autoplay** e la modalità **Training**.
 
 Non serve installare niente sul computer: GitHub compila l'app nel cloud e ti dà un file **APK**
 da installare sul telefono.
@@ -74,13 +75,42 @@ poi rilancia la build con **Run workflow**.
 
 ---
 
+### Aggiornare l'app già installata
+Da questa versione l'APK è firmato con una **chiave fissa** (`app/debug.keystore`): ogni nuova
+versione si installa **sopra** la precedente, senza disinstallare e **senza perdere i copioni salvati**.
+> Solo la **prima volta**, se hai ancora l'APK vecchio (firmato con una chiave diversa), Android
+> rifiuterà l'aggiornamento: disinstalla la vecchia app e installa la nuova. Da lì in poi si aggiorna sempre sopra.
+> Nel repository il file `app/debug.keystore` è binario: caricalo trascinandolo nella pagina di GitHub
+> (non si può creare con "Create new file").
+
+---
+
 ## Parte 4 – Primo utilizzo
 
-1. Apri **Impara il copione** → **Scegli PDF** e seleziona il copione.
+1. Apri **Impara il copione** → **Aggiungi un copione (PDF)** e seleziona il copione.
+   Il copione viene **salvato nel telefono**: alla prossima apertura lo trovi nell'elenco
+   **I miei copioni** (ordinati dall'ultimo usato), con il personaggio che stavi provando.
+   Importare due volte lo stesso testo non crea duplicati. Per eliminarne uno usa **Elimina**.
 2. Scegli il tuo personaggio (sono ordinati per numero di battute).
 3. **Avvia la prova**: le altre battute sono lette ad alta voce, ognuno con un tono diverso.
    Quando tocca a te l'app si ferma: dì la battuta e tocca **Fatto, avanti**.
    **Suggerimento** mostra la tua battuta; toccare una battuta nella lista ti porta lì.
+
+### Autoplay
+Attivando **Autoplay**, quando tocca a te l'app **passa da sola alla battuta successiva** dopo il tempo
+stimato dal testo: una pausa iniziale, poi circa 0,43 s a parola, più pause per punti e virgole e
+1 s per ogni azione tra parentesi. Il minimo è 1,5 s. Con **Ritmo** scegli Calmo (più lento),
+Normale o Veloce. Una barra mostra il tempo che resta; puoi comunque toccare **Avanti subito**
+per saltare l'attesa. Con l'autoplay spento resta il comportamento manuale.
+
+### Training (memoria)
+In **Modo** scegli come vedere le tue battute:
+- **Mostra**: sempre visibili.
+- **Nascondi**: coperte finché non tocca a te.
+- **Training**: di ogni tua battuta restano nascoste **solo alcune parole** (quelle da 3 lettere in su),
+  per costringerti a ricordarle. Livelli: **Facile** 25% con l'iniziale, **Medio** 50% con l'iniziale,
+  **Difficile** 75% senza iniziale. I buchi cambiano posto a ogni nuova prova dall'inizio.
+  **Suggerimento** mostra la battuta completa.
 
 ### Scegliere le scene
 Il formato principale è `#SCENA 1 - INTRO#` (titolo tra due cancelletti). L'app riconosce anche
@@ -130,9 +160,18 @@ app/build.gradle.kts            dipendenze (Compose, PDFBox, ...)
 app/src/main/AndroidManifest.xml
 app/src/main/java/it/tuoprogetto/copione/
     ScriptParser.kt             legge il formato PERSONAGGIO: testo (azione)
-    PdfTextExtractor.kt         estrae il testo dal PDF
+    PdfTextExtractor.kt         estrae il testo dal PDF / .txt e il nome del file
+    ScriptLibrary.kt            libreria dei copioni salvati nella memoria privata dell'app
+    Pacing.kt                   calcolo del tempo di attesa per l'autoplay
+    Training.kt                 modalità Mostra / Nascondi / Training e scelta delle parole nascoste
     SpeechPlayer.kt             sintetizzatore vocale
     RehearsalViewModel.kt       logica della prova a battute
     MainActivity.kt             schermate: importa, scegli personaggio, prova
-app/src/test/.../ScriptParserTest.kt   test del parser
+app/debug.keystore              chiave di firma fissa (solo per uso personale)
+app/src/test/...                test di parser, libreria, autoplay e training
 ```
+
+## Dove sono salvati i copioni
+Nella memoria **privata dell'app** (`files/copioni`), senza permessi speciali. Restano anche dopo aver
+chiuso l'app o aggiornato l'APK. Vengono **cancellati** se disinstalli l'app o se in Impostazioni →
+App → Impara il copione → Archiviazione scegli "Cancella dati". Conserva comunque i PDF originali.

@@ -16,6 +16,18 @@ android {
         versionName = "1.0"
     }
 
+    // Chiave di firma fissa: così ogni nuova versione dell'APK si installa SOPRA la precedente
+    // senza disinstallare l'app (e senza perdere i copioni salvati).
+    // È solo una chiave di prova per uso personale: non usarla per pubblicare sul Play Store.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
