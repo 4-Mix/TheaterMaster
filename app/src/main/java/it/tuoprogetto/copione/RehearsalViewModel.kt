@@ -3,6 +3,26 @@ package it.tuoprogetto.copione
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import it.tuoprogetto.copione.tts.AudioCache
+import it.tuoprogetto.copione.tts.AudioSink
+import it.tuoprogetto.copione.tts.CloudPlan
+import it.tuoprogetto.copione.tts.CloudPlanner
+import it.tuoprogetto.copione.tts.CloudSynthesizer
+import it.tuoprogetto.copione.tts.ConfigException
+import it.tuoprogetto.copione.tts.LineSpeaker
+import it.tuoprogetto.copione.tts.MediaAudioSink
+import it.tuoprogetto.copione.tts.PhoneVoice
+import it.tuoprogetto.copione.tts.ProviderId
+import it.tuoprogetto.copione.tts.TtsConfig
+import it.tuoprogetto.copione.tts.TtsConfigParser
+import it.tuoprogetto.copione.tts.TtsConfigStore
+import it.tuoprogetto.copione.tts.TtsException
+import it.tuoprogetto.copione.tts.TtsProvider
+import it.tuoprogetto.copione.tts.TtsProviders
+import it.tuoprogetto.copione.tts.TtsDefaults
+import it.tuoprogetto.copione.tts.VoiceAssigner
+import it.tuoprogetto.copione.tts.VoiceCatalog
+import it.tuoprogetto.copione.tts.VoiceGender
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
@@ -19,8 +39,11 @@ import java.io.File
 
 enum class Gender { DONNA, UOMO }
 
-/** Impostazioni di voce di un personaggio. voiceName == null significa "automatica". */
-data class CharacterVoice(val gender: Gender, val voiceName: String? = null)
+/**
+ * Impostazioni di voce di un personaggio. voiceName == null significa "automatica".
+ * cloudVoiceId è la voce scelta a mano per il servizio cloud in uso (null = assegnata in automatico).
+ */
+data class CharacterVoice(val gender: Gender, val voiceName: String? = null, val cloudVoiceId: String? = null)
 
 data class UiState(
     val loading: Boolean = false,
@@ -56,7 +79,10 @@ data class UiState(
 
     // ---- voci
     val voices: Map<String, CharacterVoice> = emptyMap(),
-    val voiceOptions: List<VoiceOption> = emptyList()
+    val voiceOptions: List<VoiceOption> = emptyList(),
+
+    // ---- voci cloud (Azure / ElevenLabs)
+    val cloud: CloudState = CloudState()
 )
 
 class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
@@ -79,6 +105,29 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val player = SpeechPlayer(app)
+
+    // Voci cloud. La configurazione (con le chiavi) e l'audio generato stanno in una cartella che
+    // Android non include nei backup su Google.
+    private val ttsDir = File(app.noBackupFilesDir, "tts")
+    private val configStore = TtsConfigStore(ttsDir)
+    private val voiceCatalog = VoiceCatalog(ttsDir)
+    private val http = TtsDefaults.transport
+    private var ttsConfig: TtsConfig? = null
+    private var audioCache: AudioCache? = null
+    private var prefetchJob: Job? = null
+    private var prepJob: Job? = null
+    private var voicesJob: Job? = null
+
+    private val phoneVoice = object : PhoneVoice {
+        override suspend fun speak(text: String, pitch: Float, voiceName: String?) {
+            player.speak(text, pitch = pitch, voiceName = voiceName)
+        }
+
+        override fun stop() = player.stop()
+    }
+    private val audioSink: AudioSink = MediaAudioSink()
+    private val speaker = LineSpeaker(phoneVoice, audioSink)
+
     private var job: Job? = null
     private var autoJob: Job? = null
     private var userDone: CompletableDeferred<Unit>? = null
@@ -91,6 +140,11 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     private val maleNamesEndingInA = setOf("LUCA", "ANDREA", "NICOLA", "GIANLUCA", "ELIA", "MATTIA")
 
     init {
+        speaker.onProblem = { e ->
+            val suffix = if (speaker.fallbackToPhone) " Uso la voce del telefono." else ""
+            _state.update { it.copy(cloud = it.cloud.copy(notice = (e.message ?: "Voce cloud non disponibile.") + suffix)) }
+        }
+        loadCloudConfig()
         refreshLibrary()
         // Chiedo al telefono quali voci italiane ha installate
         viewModelScope.launch {
@@ -198,9 +252,11 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                 hintShown = false,
                 autoWaitMillis = 0L,
                 selectedScenes = script.scenes.indices.toSet(),
-                voices = loadVoices(script.characters)
+                voices = loadVoices(script.characters, it.cloud.active),
+                cloud = it.cloud.copy(estimate = null, prep = null)
             )
         }
+        recomputeAuto()
     }
 
     private fun summaryOf(script: Script): String {
@@ -263,7 +319,8 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                 autoWaitMillis = 0L,
                 selectedScenes = emptySet(),
                 voices = emptyMap(),
-                error = null
+                error = null,
+                cloud = it.cloud.copy(estimate = null, prep = null, auto = emptyMap())
             )
         }
         refreshLibrary()
@@ -365,34 +422,44 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Voci ----------
 
     fun setGender(character: String, gender: Gender) =
-        updateVoice(character) { it.copy(gender = gender, voiceName = null) }
+        updateVoice(character) { it.copy(gender = gender, voiceName = null, cloudVoiceId = null) }
 
     fun setVoice(character: String, voiceName: String?) =
         updateVoice(character) { it.copy(voiceName = voiceName) }
 
+    /** La voce cloud di un personaggio; null = lasciala scegliere all'app. */
+    fun setCloudVoice(character: String, voiceId: String?) =
+        updateVoice(character) { it.copy(cloudVoiceId = voiceId) }
+
     private fun updateVoice(character: String, change: (CharacterVoice) -> CharacterVoice) {
         val current = _state.value.voices[character] ?: CharacterVoice(guessGender(character))
         val updated = change(current)
-        saveVoice(character, updated)
+        saveVoice(character, updated, _state.value.cloud.active)
         _state.update { it.copy(voices = it.voices + (character to updated)) }
+        recomputeAuto()
     }
 
     /** Fa sentire la voce di un personaggio. */
     fun preview(character: String) {
         pause()
-        val voice = _state.value.voices[character]
         val nice = character.lowercase().replaceFirstChar { it.uppercase() }
         job = viewModelScope.launch {
-            if (!player.isReady()) {
+            if (cloudVoiceFor(character) == null && !player.isReady()) {
                 _state.update { it.copy(error = NO_VOICE_MESSAGE) }
                 return@launch
             }
-            player.speak(
-                "Ciao, sono $nice. Questa è la mia voce.",
-                pitch = pitchFor(character),
-                voiceName = voice?.voiceName
-            )
+            try {
+                speakAs(character, "Ciao, sono $nice. Questa è la mia voce.")
+            } catch (e: TtsException) {
+                _state.update { it.copy(error = e.message) }
+            }
         }
+    }
+
+    /** Legge una frase con la voce di quel personaggio: cloud se attivo, altrimenti la voce del telefono. */
+    private suspend fun speakAs(character: String, text: String) {
+        val voice = _state.value.voices[character]
+        speaker.speak(text, pitchFor(character), voice?.voiceName, cloudVoiceFor(character))
     }
 
     private fun pitchFor(character: String): Float {
@@ -410,20 +477,29 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         return if (first.endsWith("A") && first !in maleNamesEndingInA) Gender.DONNA else Gender.UOMO
     }
 
-    private fun loadVoices(characters: List<String>): Map<String, CharacterVoice> =
+    private fun loadVoices(characters: List<String>, active: ProviderId): Map<String, CharacterVoice> =
         characters.associateWith { name ->
             val saved = voicePrefs.getString("g_$name", null)
             val gender = Gender.values().firstOrNull { it.name == saved } ?: guessGender(name)
-            CharacterVoice(gender, voicePrefs.getString("v_$name", null))
+            CharacterVoice(
+                gender,
+                voicePrefs.getString("v_$name", null),
+                // la voce cloud scelta si ricorda separatamente per ogni servizio
+                if (active == ProviderId.ANDROID) null else voicePrefs.getString("c_${active.key}_$name", null)
+            )
         }
 
-    private fun saveVoice(name: String, voice: CharacterVoice) {
+    private fun saveVoice(name: String, voice: CharacterVoice, active: ProviderId) {
         val editor = voicePrefs.edit()
         editor.putString("g_$name", voice.gender.name)
         if (voice.voiceName == null) {
             editor.remove("v_$name")
         } else {
             editor.putString("v_$name", voice.voiceName)
+        }
+        if (active != ProviderId.ANDROID) {
+            val key = "c_${active.key}_$name"
+            if (voice.cloudVoiceId == null) editor.remove(key) else editor.putString(key, voice.cloudVoiceId)
         }
         editor.apply()
     }
@@ -439,7 +515,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
 
         job?.cancel()
         job = viewModelScope.launch {
-            if (!player.isReady()) {
+            if (speaker.cloud == null && !player.isReady()) {
                 _state.update { it.copy(error = NO_VOICE_MESSAGE) }
                 return@launch
             }
@@ -463,6 +539,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                 val who: String? = line.character
                 _state.update { it.copy(currentIndex = i, waitingForMe = false, hintShown = false, autoWaitMillis = 0L) }
 
+                // Mentre si legge o si aspetta, le prossime battute vengono preparate in anticipo
+                if (who != null) prefetchAhead(script, active, pos, mine)
+
                 if (who == null) {
                     // Didascalia senza personaggio: piccola pausa, non la leggiamo
                     delay(700)
@@ -477,12 +556,13 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                     stopAutoTimer()
                 } else if (line.spokenText.isNotBlank()) {
                     // Battuta di un altro: la legge la voce scelta per quel personaggio
-                    val voice = _state.value.voices[who]
-                    player.speak(
-                        line.spokenText,
-                        pitch = pitchFor(who),
-                        voiceName = voice?.voiceName
-                    )
+                    try {
+                        speakAs(who, line.spokenText)
+                    } catch (e: TtsException) {
+                        // il servizio cloud non funziona e il ripiego sulla voce del telefono è disattivato
+                        _state.update { it.copy(playing = false, waitingForMe = false, error = e.message) }
+                        return@launch
+                    }
                 }
                 pos++
             }
@@ -508,15 +588,300 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         autoJob?.cancel()
         autoJob = null
         userDone = null
-        player.stop()
+        prefetchJob?.cancel()
+        prefetchJob = null
+        speaker.stop()
     }
 
     override fun onCleared() {
         stopEverything()
+        prepJob?.cancel()
+        voicesJob?.cancel()
         player.shutdown()
     }
 
+    // ---------- Voci cloud (Azure / ElevenLabs) ----------
+
+    private fun loadCloudConfig() {
+        when (val loaded = configStore.load()) {
+            is TtsConfigStore.Loaded.Missing -> applyConfig(null, null)
+            is TtsConfigStore.Loaded.Invalid -> applyConfig(null, loaded.message)
+            is TtsConfigStore.Loaded.Ok -> applyConfig(loaded.config, null)
+        }
+    }
+
+    /** Mette in uso una nuova configurazione (o nessuna, se cfg è null). */
+    private fun applyConfig(cfg: TtsConfig?, error: String?) {
+        ttsConfig = cfg
+        voicesJob?.cancel()
+        if (cfg == null || cfg.cloudProviders.isEmpty()) {
+            speaker.cloud = null
+            audioCache = null
+            _state.update { s ->
+                s.copy(
+                    cloud = CloudState(configError = error),
+                    voices = s.voices.mapValues { it.value.copy(cloudVoiceId = null) }
+                )
+            }
+            return
+        }
+        val saved = ProviderId.fromKey(settings.getString("servizio", null))
+        val first = saved?.takeIf { cfg.isConfigured(it) } ?: cfg.provider
+        _state.update { it.copy(cloud = CloudState(configured = true, providers = cfg.cloudProviders)) }
+        activateProvider(first)
+    }
+
+    private fun activateProvider(id: ProviderId) {
+        val cfg = ttsConfig ?: return
+        speaker.resetFailure()
+        speaker.fallbackToPhone = cfg.fallbackToAndroid
+        prefetchJob?.cancel()
+        voicesJob?.cancel()
+
+        val provider = if (id == ProviderId.ANDROID) null else TtsProviders.create(cfg, id, http)
+        if (provider == null) {
+            speaker.cloud = null
+            _state.update { s ->
+                s.copy(
+                    cloud = s.cloud.copy(
+                        active = ProviderId.ANDROID, keyHint = null, voices = emptyList(), voicesLoading = false,
+                        auto = emptyMap(), notice = null, estimate = null, prep = null
+                    ),
+                    voices = s.voices.mapValues { it.value.copy(cloudVoiceId = null) }
+                )
+            }
+            return
+        }
+
+        val cache = AudioCache(File(ttsDir, "audio"), cfg.cacheMaxMb * 1024L * 1024L)
+        audioCache = cache
+        speaker.cloud = CloudSynthesizer(provider, cache, cfg.speed)
+
+        val fromFile = configuredVoices(cfg, id)
+        val known = if (fromFile.isNotEmpty()) fromFile else voiceCatalog.read(id).orEmpty()
+        _state.update { s ->
+            s.copy(
+                cloud = s.cloud.copy(
+                    active = id, keyHint = keyHint(cfg, id), voices = known, voicesLoading = false,
+                    notice = null, estimate = null, prep = null
+                ),
+                voices = s.script?.let { loadVoices(it.characters, id) } ?: s.voices
+            )
+        }
+        recomputeAuto()
+        refreshCloudInfo()
+        if (known.isEmpty()) fetchVoices(provider, id)
+    }
+
+    private fun configuredVoices(cfg: TtsConfig, id: ProviderId) = when (id) {
+        ProviderId.AZURE -> cfg.azure?.voices
+        ProviderId.ELEVENLABS -> cfg.elevenLabs?.voices
+        ProviderId.ANDROID -> null
+    }.orEmpty()
+
+    private fun keyHint(cfg: TtsConfig, id: ProviderId): String? = when (id) {
+        ProviderId.AZURE -> cfg.azure?.let { "Azure, regione ${it.region}, chiave ${TtsConfigParser.maskKey(it.key)}" }
+        ProviderId.ELEVENLABS -> cfg.elevenLabs?.let { "ElevenLabs, modello ${it.model}, chiave ${TtsConfigParser.maskKey(it.apiKey)}" }
+        ProviderId.ANDROID -> null
+    }
+
+    /** Sceglie il servizio da usare (la voce del telefono o uno dei servizi con la chiave nel file). */
+    fun selectProvider(id: ProviderId) {
+        pause()
+        settings.edit().putString("servizio", id.key).apply()
+        activateProvider(id)
+    }
+
+    /** Chiede di nuovo l'elenco delle voci al servizio. */
+    fun refreshCloudVoices() {
+        val provider = speaker.cloud?.provider ?: return
+        speaker.resetFailure()
+        fetchVoices(provider, _state.value.cloud.active)
+    }
+
+    private fun fetchVoices(provider: TtsProvider, id: ProviderId) {
+        voicesJob?.cancel()
+        _state.update { it.copy(cloud = it.cloud.copy(voicesLoading = true, notice = null)) }
+        voicesJob = viewModelScope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { provider.listVoices().also { voiceCatalog.write(id, it) } }
+                _state.update {
+                    it.copy(
+                        cloud = it.cloud.copy(
+                            voices = list,
+                            voicesLoading = false,
+                            notice = if (list.isEmpty()) "Il servizio non ha restituito voci italiane." else null
+                        )
+                    )
+                }
+                recomputeAuto()
+            } catch (e: TtsException) {
+                _state.update { it.copy(cloud = it.cloud.copy(voicesLoading = false, notice = e.message)) }
+            }
+        }
+    }
+
+    /** Distribuisce le voci cloud ai personaggi: una diversa per ciascuno, rispettando donna/uomo. */
+    private fun recomputeAuto() {
+        _state.update { s ->
+            val script = s.script
+            if (script == null || !s.cloud.usingCloud) {
+                s.copy(cloud = s.cloud.copy(auto = emptyMap()))
+            } else {
+                val chosen = s.voices.mapNotNull { (name, v) -> v.cloudVoiceId?.let { name to it } }.toMap()
+                val genders = s.voices.mapValues { if (it.value.gender == Gender.DONNA) VoiceGender.FEMALE else VoiceGender.MALE }
+                s.copy(cloud = s.cloud.copy(auto = VoiceAssigner.assign(script.characters, genders, s.cloud.voices, chosen)))
+            }
+        }
+    }
+
+    /** La voce cloud da usare per un personaggio; null se non si usa il cloud (o l'elenco voci non è ancora arrivato). */
+    private fun cloudVoiceFor(character: String): String? {
+        if (speaker.cloud == null) return null
+        val s = _state.value
+        return s.voices[character]?.cloudVoiceId ?: s.cloud.auto[character]
+    }
+
+    /** Scarica in anticipo le prossime battute degli altri, così non si aspetta la rete a ogni riga. */
+    private fun prefetchAhead(script: Script, active: List<Int>, pos: Int, mine: String) {
+        val c = speaker.cloud ?: return
+        if (!speaker.cloudUsable()) return
+        val window = active.subList(minOf(pos + 1, active.size), minOf(pos + 1 + PREFETCH_WINDOW, active.size))
+            .map { script.lines[it] }
+            .map { CloudPlanner.Line(it.character, it.spokenText) }
+        val items = CloudPlanner.upcoming(window, 0, mine, PREFETCH_COUNT) { cloudVoiceFor(it) }
+        if (items.isEmpty()) return
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            for (item in items) {
+                try {
+                    c.fetch(item.text, item.voiceId)
+                } catch (e: TtsException) {
+                    break   // l'errore lo segnalerà la lettura vera e propria
+                }
+            }
+        }
+    }
+
+    // ----- preparare tutto il copione in anticipo (e provarlo anche senza internet)
+
+    private fun buildPlan(): CloudPlan? {
+        val s = _state.value
+        val script = s.script ?: return null
+        val c = speaker.cloud ?: return null
+        val lines = script.activeIndices(s.selectedScenes)
+            .map { script.lines[it] }
+            .map { CloudPlanner.Line(it.character, it.spokenText) }
+        return CloudPlanner.plan(lines, s.myCharacter, { cloudVoiceFor(it) }, { text, voice -> c.isCached(text, voice) })
+    }
+
+    /** Prima di spendere: calcola quante frasi e quanti caratteri servono e lo mostra per conferma. */
+    fun requestPrepare() {
+        val plan = buildPlan() ?: return
+        _state.update {
+            it.copy(cloud = it.cloud.copy(estimate = CloudEstimate(plan.toGenerate.size, plan.characters, plan.alreadyCached), prep = null))
+        }
+    }
+
+    fun dismissPrepare() = _state.update { it.copy(cloud = it.cloud.copy(estimate = null)) }
+
+    fun startPrepare() {
+        val c = speaker.cloud ?: return
+        val plan = buildPlan() ?: return
+        val total = plan.toGenerate.size
+        _state.update { it.copy(cloud = it.cloud.copy(estimate = null, prep = CloudPrep(0, total, total > 0))) }
+        if (total == 0) return
+        prepJob?.cancel()
+        prepJob = viewModelScope.launch {
+            var done = 0
+            try {
+                for (item in plan.toGenerate) {
+                    c.fetch(item.text, item.voiceId)
+                    done++
+                    _state.update { it.copy(cloud = it.cloud.copy(prep = CloudPrep(done, total, true))) }
+                }
+                _state.update { it.copy(cloud = it.cloud.copy(prep = CloudPrep(done, total, false))) }
+            } catch (e: TtsException) {
+                _state.update { it.copy(cloud = it.cloud.copy(prep = CloudPrep(done, total, false, e.message))) }
+            }
+            refreshCloudInfo()
+        }
+    }
+
+    fun cancelPrepare() {
+        prepJob?.cancel()
+        _state.update { it.copy(cloud = it.cloud.copy(prep = null)) }
+        refreshCloudInfo()
+    }
+
+    fun refreshCloudInfo() {
+        val cache = audioCache
+        viewModelScope.launch {
+            val (bytes, files) = withContext(Dispatchers.IO) { (cache?.sizeBytes() ?: 0L) to (cache?.count() ?: 0) }
+            _state.update { it.copy(cloud = it.cloud.copy(cacheBytes = bytes, cacheFiles = files)) }
+        }
+    }
+
+    /** Cancella l'audio generato: le battute verranno generate di nuovo (e pagate di nuovo) alla prossima prova. */
+    fun clearCloudCache() {
+        val cache = audioCache ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { cache.clear() }
+            refreshCloudInfo()
+        }
+    }
+
+    fun dismissCloudNotice() = _state.update { it.copy(cloud = it.cloud.copy(notice = null)) }
+
+    // ----- il file di configurazione
+
+    /** Carica il file con le chiavi. Se non è valido il file precedente resta in uso. */
+    fun importTtsConfig(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw ConfigException("Non riesco ad aprire il file.")
+                    stream.bufferedReader(Charsets.UTF_8).use { readLimited(it, TtsConfigStore.MAX_CHARS) }
+                }
+                val cfg = withContext(Dispatchers.IO) { configStore.save(text).also { voiceCatalog.clear() } }
+                pause()
+                settings.edit().remove("servizio").apply()
+                applyConfig(cfg, null)
+                _state.update { it.copy(cloud = it.cloud.copy(notice = "Configurazione caricata.")) }
+            } catch (e: ConfigException) {
+                _state.update { it.copy(cloud = it.cloud.copy(configError = e.message)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(cloud = it.cloud.copy(configError = "Non riesco a leggere il file.")) }
+            }
+        }
+    }
+
+    private fun readLimited(reader: java.io.Reader, max: Int): String {
+        val sb = StringBuilder()
+        val buf = CharArray(4096)
+        while (sb.length <= max) {
+            val n = reader.read(buf)
+            if (n < 0) break
+            sb.append(buf, 0, n)
+        }
+        return sb.toString()
+    }
+
+    /** Toglie le chiavi dal telefono. L'audio già generato resta finché non lo svuoti. */
+    fun removeTtsConfig() {
+        pause()
+        configStore.clear()
+        voiceCatalog.clear()
+        settings.edit().remove("servizio").apply()
+        applyConfig(null, null)
+    }
+
     private companion object {
+        /** Quante battute degli altri si preparano in anticipo, e in quante righe seguenti si cercano. */
+        const val PREFETCH_COUNT = 3
+        const val PREFETCH_WINDOW = 30
+
         const val NO_VOICE_MESSAGE = "Voce italiana non disponibile. Installala da Impostazioni > " +
             "Gestione generale > Sintesi vocale."
     }

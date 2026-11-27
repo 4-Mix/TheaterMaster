@@ -127,6 +127,53 @@ Il pulsante **Voci** mostra tutti i personaggi tranne il tuo.
   se una voce è maschile o femminile, quindi le trovi come "Voce 1", "Voce 2"... e le provi con **Ascolta**.
 - Le scelte vengono ricordate per nome del personaggio, anche se riapri lo stesso copione.
 
+### Voci realistiche (Azure o ElevenLabs)
+Oltre alle voci del telefono l'app può usare voci molto più naturali, generate da **Azure** (voci neurali
+italiane, come Elsa, Diego, Isabella, Benigno...) o da **ElevenLabs**. Si configurano con un file.
+
+**1. Prepara il file.** Copia `tts-config.example.json`, chiamalo `tts-config.json` e compila le chiavi
+(il file stesso spiega dove si trovano). Puoi compilare uno solo dei due servizi.
+- Azure: la **chiave** e la **regione** (es. `westeurope`) della tua risorsa Speech, dal portale Azure →
+  "Chiavi ed endpoint".
+- ElevenLabs: la **API key** (elevenlabs.io → API Keys). Se limiti i permessi della chiave, abilita
+  *Text to Speech* e, per l'elenco automatico delle voci, *Voices: Read*.
+
+**2. Caricalo nell'app.** Portalo sul telefono (Download, Drive, e-mail...). Nell'app, dall'elenco dei
+copioni tocca **Voci realistiche (cloud)** → **Carica configurazione**. Se il file ha un errore, l'app lo
+dice in italiano e continua a usare quello di prima.
+
+**3. Scegli il servizio.** Con le chiavi caricate compaiono i pulsanti **Telefono / Azure / ElevenLabs**.
+Nel pulsante **Voci** di una prova ogni personaggio riceve **una voce diversa**, scelta in base a Donna/Uomo;
+puoi cambiarla dal menu **Voce** e sentirla con **Ascolta**.
+
+**Come funziona, e quanto costa**
+- Ogni battuta degli altri personaggi viene generata dal servizio **una volta sola** e salvata sul telefono:
+  le prove successive sono immediate, gratuite e funzionano anche **senza internet**.
+- Durante la prova le **3 battute successive** vengono preparate in anticipo, così non si aspetta la rete.
+- **Prepara le battute** (nella schermata Voci) genera subito tutto il copione. Prima di partire mostra quante
+  battute e quanti caratteri verranno generati: sono i caratteri che contano nel piano Azure o nei crediti
+  ElevenLabs. Le battute già pronte non si pagano di nuovo.
+- Se cambi voce a un personaggio, le sue battute vengono generate di nuovo con la voce nuova.
+- Se il servizio non funziona (niente rete, chiave scaduta, crediti finiti) l'app lo scrive e **continua con
+  la voce del telefono** (si può disattivare con `"fallbackToAndroid": false`). Dopo un errore non richiama il
+  servizio per un minuto, per non restare ferma ad aspettare a ogni battuta.
+- La tua battuta non viene mai generata: tocca a te dirla.
+- **Svuota l'audio** libera lo spazio; il limite massimo si regola con `cacheMaxMb`.
+
+**Le chiavi** restano solo sul telefono, in una cartella che Android non include nei backup su Google. L'app
+mostra la chiave in forma abbreviata (es. `AZU…45`). **Non caricare mai `tts-config.json` compilato su GitHub**
+(il repository ha già un `.gitignore` per questo file, ma se lo trascini a mano sulla pagina web lo carichi
+lo stesso). **Rimuovi le chiavi** le cancella dal telefono. Se una chiave finisce dove non dovrebbe,
+rigenerala dal sito del servizio.
+
+**Se compare un errore:**
+- *chiave non valida o senza permessi*: controlla chiave e (per Azure) la regione, che deve essere quella
+  della risorsa.
+- *voce o regione non trovata*: regione sbagliata o voce che non esiste nel tuo account.
+- *crediti finiti o troppe richieste*: attendi il rinnovo del piano o riduci le battute con **Prepara**.
+- ElevenLabs con piano gratuito: le voci della *Voice Library* possono richiedere un piano a pagamento per
+  l'uso via API; le voci "premade" del tuo account sono quelle più sicure.
+
 **Se compare "Voce italiana non disponibile":** Impostazioni → Gestione generale (o Sistema) →
 Sintesi vocale → scarica i dati della voce italiana.
 
@@ -164,12 +211,38 @@ app/src/main/java/it/tuoprogetto/copione/
     ScriptLibrary.kt            libreria dei copioni salvati nella memoria privata dell'app
     Pacing.kt                   calcolo del tempo di attesa per l'autoplay
     Training.kt                 modalità Mostra / Nascondi / Training e scelta delle parole nascoste
-    SpeechPlayer.kt             sintetizzatore vocale
+    SpeechPlayer.kt             sintetizzatore vocale del telefono
+    CloudState.kt               stato delle voci cloud mostrato nelle schermate
+    tts/TtsConfig.kt            lettura e controllo del file tts-config.json
+    tts/TtsProvider.kt          interfaccia comune dei servizi + errori
+    tts/AzureProvider.kt        Azure AI Speech (SSML, elenco voci)
+    tts/ElevenLabsProvider.kt   ElevenLabs (text-to-speech, elenco voci)
+    tts/Http.kt                 richieste HTTP (sostituibili nei test)
+    tts/AudioCache.kt           audio già generato, sul telefono
+    tts/CloudSynthesizer.kt     cache + generazione + nuovi tentativi, senza doppioni
+    tts/LineSpeaker.kt          sceglie cloud o voce del telefono, con ripiego
+    tts/VoiceAssigner.kt        una voce diversa per ogni personaggio
+    tts/CloudPlanner.kt         quali battute generare (stima dei costi, anticipo)
+    tts/TtsConfigStore.kt       dove sta il file con le chiavi
+    tts/MediaAudioSink.kt       riproduzione dei file MP3
     RehearsalViewModel.kt       logica della prova a battute
     MainActivity.kt             schermate: importa, scegli personaggio, prova
 app/debug.keystore              chiave di firma fissa (solo per uso personale)
-app/src/test/...                test di parser, libreria, autoplay e training
+app/src/test/...                test di parser, libreria, autoplay, training e voci cloud
+tts-config.example.json         modello del file con le chiavi (da copiare e compilare)
 ```
+
+### Aggiungere un altro servizio vocale
+Basta una classe che implementa `TtsProvider` (`synthesize`, `listVoices`, `fingerprint`, `maxChars`), come
+`AzureProvider`, e una riga in `TtsProviders.create()`. Cache, anticipo delle battute, ripiego sulla voce del
+telefono e assegnazione delle voci funzionano da soli.
+
+## Aggiornare dalla versione precedente
+Carica o sostituisci tutto il contenuto dello zip. File nuovi: la cartella `app/src/main/java/.../tts/`,
+`CloudState.kt`, i test in `app/src/test/.../tts/`, `tts-config.example.json` e `.gitignore`. File cambiati:
+`RehearsalViewModel.kt`, `MainActivity.kt`, `AndroidManifest.xml` (permesso internet) e `app/build.gradle.kts`
+(libreria Gson). Android chiede il permesso internet in automatico, senza avvisi. Gli aggiornamenti si installano
+sopra l'app e i copioni salvati restano.
 
 ## Dove sono salvati i copioni
 Nella memoria **privata dell'app** (`files/copioni`), senza permessi speciali. Restano anche dopo aver

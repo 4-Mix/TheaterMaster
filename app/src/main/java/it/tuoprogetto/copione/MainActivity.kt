@@ -60,6 +60,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import it.tuoprogetto.copione.tts.CloudVoice
+import it.tuoprogetto.copione.tts.ProviderId
+import it.tuoprogetto.copione.tts.VoiceGender
 import java.text.DateFormat
 import java.util.Date
 
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
                 val vm: RehearsalViewModel = viewModel()
                 val state by vm.state.collectAsState()
                 var showVoices by rememberSaveable { mutableStateOf(false) }
+                var showCloud by rememberSaveable { mutableStateOf(false) }
 
                 // Il tasto indietro del telefono: prova -> scelta personaggio -> elenco copioni
                 BackHandler(enabled = state.script != null && !showVoices) { vm.back() }
@@ -78,7 +82,8 @@ class MainActivity : ComponentActivity() {
                 Scaffold { padding ->
                     Column(Modifier.fillMaxSize().padding(padding)) {
                         when {
-                            state.script == null -> LibraryScreen(state, vm)
+                            showCloud && state.script == null -> CloudScreen(state, vm) { showCloud = false }
+                            state.script == null -> LibraryScreen(state, vm) { showCloud = true }
                             state.myCharacter == null -> CharacterScreen(state, vm)
                             showVoices -> VoicesScreen(state, vm) { showVoices = false }
                             else -> RehearsalScreen(state, vm) { showVoices = true }
@@ -93,7 +98,7 @@ class MainActivity : ComponentActivity() {
 // ---------------------------------------------------------------- 1. I miei copioni
 
 @Composable
-fun LibraryScreen(state: UiState, vm: RehearsalViewModel) {
+fun LibraryScreen(state: UiState, vm: RehearsalViewModel, onOpenCloud: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importFile(uri)
     }
@@ -124,7 +129,11 @@ fun LibraryScreen(state: UiState, vm: RehearsalViewModel) {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
         }
 
-        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onOpenCloud) {
+            Text(if (state.cloud.usingCloud) "Voci: ${state.cloud.active.label}" else "Voci realistiche (cloud)")
+        }
+
+        Spacer(Modifier.height(4.dp))
 
         if (state.library.isEmpty() && !state.loading) {
             Text("Nessun copione salvato: aggiungi il primo dal PDF.")
@@ -363,6 +372,9 @@ fun RehearsalScreen(state: UiState, vm: RehearsalViewModel, onOpenVoices: () -> 
         // Comandi
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.cloud.notice?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
 
             if (state.waitingForMe) {
                 Text("Tocca a te!", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -604,12 +616,18 @@ fun VoicesScreen(state: UiState, vm: RehearsalViewModel, onBack: () -> Unit) {
             TextButton(onClick = onBack) { Text("Fatto") }
         }
         Text(
-            "Donna e Uomo regolano il tono della voce. Se il telefono ha più voci italiane " +
-                "puoi anche sceglierne una: premi Ascolta per sentire come suona.",
+            if (state.cloud.usingCloud) {
+                "Ogni personaggio ha una voce diversa, scelta in base a Donna/Uomo. " +
+                    "Premi Ascolta per sentirla, oppure sceglierne un'altra."
+            } else {
+                "Donna e Uomo regolano il tono della voce. Se il telefono ha più voci italiane " +
+                    "puoi anche sceglierne una: premi Ascolta per sentire come suona."
+            },
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(vertical = 8.dp)
         )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { CloudCard(state, vm) }
             items(others) { name -> VoiceRow(name, state, vm) }
         }
         state.error?.let {
@@ -637,8 +655,42 @@ private fun VoiceRow(name: String, state: UiState, vm: RehearsalViewModel) {
                 TextButton(onClick = { vm.preview(name) }) { Text("Ascolta") }
             }
 
-            // Se il telefono ha una sola voce italiana non c'è niente da scegliere
-            if (state.voiceOptions.size > 1) {
+            if (state.cloud.usingCloud) {
+                // Voce del servizio cloud: scelta a mano oppure assegnata in automatico
+                val chosen = setting.cloudVoiceId
+                val effective = chosen ?: state.cloud.auto[name]
+                val current = state.cloud.voices.firstOrNull { it.id == effective }?.label ?: effective
+                Box {
+                    OutlinedButton(onClick = { menuOpen = true }) {
+                        Text(
+                            when {
+                                current == null -> "Voce: automatica"
+                                chosen == null -> "Voce: $current (automatica)"
+                                else -> "Voce: $current"
+                            }
+                        )
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Automatica") },
+                            onClick = {
+                                vm.setCloudVoice(name, null)
+                                menuOpen = false
+                            }
+                        )
+                        state.cloud.voices.forEach { voice ->
+                            DropdownMenuItem(
+                                text = { Text(voiceLabel(voice)) },
+                                onClick = {
+                                    vm.setCloudVoice(name, voice.id)
+                                    menuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+            } else if (state.voiceOptions.size > 1) {
+                // Se il telefono ha una sola voce italiana non c'è niente da scegliere
                 val label = state.voiceOptions.firstOrNull { it.name == setting.voiceName }?.label
                     ?: "Automatica"
                 Box {
@@ -680,5 +732,183 @@ private fun ChoiceButton(
         Button(onClick = onClick, modifier = modifier, contentPadding = padding) { Text(text, maxLines = 1) }
     } else {
         OutlinedButton(onClick = onClick, modifier = modifier, contentPadding = padding) { Text(text, maxLines = 1) }
+    }
+}
+
+// ---------------------------------------------------------------- 7. Voci realistiche (cloud)
+
+private fun voiceLabel(v: CloudVoice): String = when (v.gender) {
+    VoiceGender.FEMALE -> "${v.label} (donna)"
+    VoiceGender.MALE -> "${v.label} (uomo)"
+    VoiceGender.UNKNOWN -> v.label
+}
+
+private fun formatSize(bytes: Long): String =
+    if (bytes < 1024L * 1024L) "${bytes / 1024} KB" else String.format(java.util.Locale.ITALIAN, "%.1f MB", bytes / 1048576.0)
+
+/** Raggiungibile dall'elenco dei copioni, così si può configurare prima di aprire un copione. */
+@Composable
+fun CloudScreen(state: UiState, vm: RehearsalViewModel, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Voci realistiche", style = MaterialTheme.typography.headlineSmall)
+            TextButton(onClick = onBack) { Text("Fatto") }
+        }
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CloudCard(state, vm)
+            Text(
+                "Le voci per ogni personaggio si scelgono dentro la prova, dal pulsante Voci.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudCard(state: UiState, vm: RehearsalViewModel) {
+    val cloud = state.cloud
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importTtsConfig(uri)
+    }
+    var confirmRemove by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { vm.refreshCloudInfo() }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Voci realistiche (cloud)", fontWeight = FontWeight.Bold)
+
+            if (!cloud.configured) {
+                Text(
+                    "Per usare le voci di Azure o di ElevenLabs carica il file di configurazione con le tue chiavi " +
+                        "(il modello è tts-config.example.json). Senza, l'app usa le voci del telefono.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceButton("Telefono", cloud.active == ProviderId.ANDROID) { vm.selectProvider(ProviderId.ANDROID) }
+                    cloud.providers.forEach { p ->
+                        ChoiceButton(p.label, cloud.active == p) { vm.selectProvider(p) }
+                    }
+                }
+                cloud.keyHint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+                if (cloud.usingCloud) {
+                    if (cloud.voicesLoading) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.height(20.dp))
+                            Text("Carico l'elenco delle voci…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${cloud.voices.size} voci disponibili",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { vm.refreshCloudVoices() }) { Text("Aggiorna") }
+                        }
+                    }
+
+                    Text(
+                        "Audio già generato: ${formatSize(cloud.cacheBytes)} (${cloud.cacheFiles} frasi). " +
+                            "Resta sul telefono e funziona anche senza internet.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    val prep = cloud.prep
+                    if (prep != null && prep.running) {
+                        LinearProgressIndicator(
+                            progress = { if (prep.total == 0) 0f else prep.done.toFloat() / prep.total },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Genero le battute: ${prep.done} di ${prep.total}",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { vm.cancelPrepare() }) { Text("Ferma") }
+                        }
+                    } else {
+                        val prepError = prep?.error
+                        if (prepError != null) {
+                            Text(prepError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        } else if (prep != null) {
+                            Text("Fatto: le battute sono pronte.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Si può preparare solo dentro una prova: servono il copione e il tuo personaggio
+                            if (state.script != null && state.myCharacter != null) {
+                                OutlinedButton(onClick = { vm.requestPrepare() }) { Text("Prepara le battute") }
+                            }
+                            TextButton(onClick = { vm.clearCloudCache() }) { Text("Svuota l'audio") }
+                        }
+                    }
+                }
+            }
+
+            cloud.configError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            cloud.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { picker.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                    Text(if (cloud.configured) "Cambia il file" else "Carica configurazione")
+                }
+                if (cloud.configured) {
+                    TextButton(onClick = { confirmRemove = true }) { Text("Rimuovi le chiavi") }
+                }
+            }
+        }
+    }
+
+    cloud.estimate?.let { e ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissPrepare() },
+            title = { Text("Preparare le battute?") },
+            text = {
+                Text(
+                    if (e.lines == 0) {
+                        "Tutte le battute degli altri personaggi sono già pronte (${e.alreadyCached}): non serve generare nulla."
+                    } else {
+                        "Verranno generate ${e.lines} battute, circa ${e.characters} caratteri, con ${cloud.active.label}. " +
+                            "I caratteri generati contano nel tuo piano o nei tuoi crediti. " +
+                            "Le ${e.alreadyCached} già pronte non si pagano di nuovo."
+                    }
+                )
+            },
+            confirmButton = {
+                if (e.lines == 0) {
+                    TextButton(onClick = { vm.dismissPrepare() }) { Text("Ok") }
+                } else {
+                    TextButton(onClick = { vm.startPrepare() }) { Text("Genera") }
+                }
+            },
+            dismissButton = {
+                if (e.lines > 0) TextButton(onClick = { vm.dismissPrepare() }) { Text("Annulla") }
+            }
+        )
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Togliere le chiavi?") },
+            text = { Text("Il file di configurazione verrà cancellato dal telefono e l'app userà le voci del telefono. L'audio già generato resta finché non lo svuoti.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.removeTtsConfig()
+                    confirmRemove = false
+                }) { Text("Rimuovi") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Annulla") } }
+        )
     }
 }
