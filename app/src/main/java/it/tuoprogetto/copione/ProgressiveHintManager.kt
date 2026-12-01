@@ -48,8 +48,8 @@ data class ProgressiveHintState(
 )
 
 /**
- * Shows visual hints during silence. Speech recognition events and the expected line are supplied
- * by the ViewModel; this class does not control audio, scripts, or navigation.
+ * Shows visual hints during silence. SpeechRecognizer speech callbacks pause and resume this
+ * independent timer; they are only an estimate of speech activity, not continuous voice detection.
  */
 class ProgressiveHintManager(
     private val scope: CoroutineScope,
@@ -59,7 +59,7 @@ class ProgressiveHintManager(
     private var lineText = ""
     private var timings = HintTimings()
     private var monitoringEnabled = false
-    private var recognizerReady = false
+    private var silenceClockStarted = false
     private var speechActive = false
     private var accumulatedSilenceMillis = 0L
     private var resumedAtMillis = 0L
@@ -79,7 +79,7 @@ class ProgressiveHintManager(
             stopTimer()
             lineText = normalized
             monitoringEnabled = enabled && normalized.isNotEmpty()
-            recognizerReady = false
+            silenceClockStarted = false
             speechActive = false
             accumulatedSilenceMillis = 0L
             _state.value = ProgressiveHintState(
@@ -91,8 +91,8 @@ class ProgressiveHintManager(
 
         if (enabled && normalized.isNotEmpty()) {
             monitoringEnabled = true
-            if (recognizerReady && !speechActive && !_state.value.timerRunning) {
-                resumeTimer(resetElapsed = false)
+            if (silenceClockStarted && !speechActive && !_state.value.timerRunning) {
+                resumeTimer()
             }
         } else {
             monitoringEnabled = false
@@ -102,13 +102,14 @@ class ProgressiveHintManager(
     }
 
     fun onRecognizerReady(lineId: Long) {
-        if (!isCurrentLine(lineId)) return
-        recognizerReady = true
-        if (monitoringEnabled && !speechActive) resumeTimer(resetElapsed = false)
+        if (!isCurrentLine(lineId) || silenceClockStarted) return
+        silenceClockStarted = true
+        if (monitoringEnabled && !speechActive) resumeTimer()
     }
 
     fun onSpeechStarted(lineId: Long) {
         if (!isCurrentLine(lineId) || speechActive) return
+        silenceClockStarted = true
         speechActive = true
         if (monitoringEnabled) pauseTimer()
         _state.update { it.copy(speechActive = true) }
@@ -118,33 +119,30 @@ class ProgressiveHintManager(
         if (text.isNotBlank()) onSpeechStarted(lineId)
     }
 
-    /** A recognizer-reported speech pause starts a fresh silence interval. */
+    /** Resume the cumulative silence clock after recognizer-reported speech activity. */
     fun onSpeechEnded(lineId: Long) {
-        if (!isCurrentLine(lineId) || !recognizerReady) return
+        if (!isCurrentLine(lineId)) return
+        val wasSpeechActive = speechActive
+        silenceClockStarted = true
         speechActive = false
         if (!monitoringEnabled) {
             _state.update { it.copy(speechActive = false) }
             return
         }
-        accumulatedSilenceMillis = 0L
-        _state.update {
-            it.copy(speechActive = false, elapsedSilenceMillis = 0L)
+        if (!wasSpeechActive && _state.value.timerRunning) {
+            _state.update { it.copy(speechActive = false) }
+            return
         }
-        resumeTimer(resetElapsed = true)
+        _state.update { it.copy(speechActive = false) }
+        resumeTimer()
     }
 
     fun onRecognitionError(lineId: Long) {
         if (!isCurrentLine(lineId)) return
-        recognizerReady = false
-        speechActive = false
-        pauseTimer()
-        accumulatedSilenceMillis = 0L
-        _state.update {
-            it.copy(
-                elapsedSilenceMillis = 0L,
-                monitoringActive = monitoringEnabled,
-                speechActive = false
-            )
+        if (speechActive) {
+            onSpeechEnded(lineId)
+        } else if (silenceClockStarted && monitoringEnabled && !_state.value.timerRunning) {
+            resumeTimer()
         }
     }
 
@@ -152,7 +150,6 @@ class ProgressiveHintManager(
 
     fun onRecognitionCompleted(lineId: Long) {
         if (!isCurrentLine(lineId)) return
-        recognizerReady = false
         speechActive = false
         monitoringEnabled = false
         pauseTimer()
@@ -179,7 +176,7 @@ class ProgressiveHintManager(
         stopTimer()
         lineText = ""
         monitoringEnabled = false
-        recognizerReady = false
+        silenceClockStarted = false
         speechActive = false
         accumulatedSilenceMillis = 0L
         _state.value = ProgressiveHintState()
@@ -211,9 +208,8 @@ class ProgressiveHintManager(
         _state.update { it.copy(timerRunning = false) }
     }
 
-    private fun resumeTimer(resetElapsed: Boolean) {
-        if (!monitoringEnabled || !recognizerReady || speechActive || lineText.isBlank()) return
-        if (resetElapsed) accumulatedSilenceMillis = 0L
+    private fun resumeTimer() {
+        if (!monitoringEnabled || speechActive || lineText.isBlank()) return
         timerVersion++
         val version = timerVersion
         timerJob?.cancel()

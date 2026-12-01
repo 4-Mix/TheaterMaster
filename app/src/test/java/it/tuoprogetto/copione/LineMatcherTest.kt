@@ -71,6 +71,7 @@ class LineMatcherTest {
 
         assertEquals("", session.state.transcript)
         assertEquals("", session.state.partialTranscript)
+        assertEquals("", session.state.previewTranscript)
         assertNull(session.state.result)
         assertTrue(session.submitFinal("uno due tre quattro cinque sei sette otto nove dieci"))
         assertEquals(100, session.state.result?.scorePercent)

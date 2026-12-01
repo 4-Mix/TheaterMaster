@@ -26,7 +26,9 @@ data class RecognitionState(
     val partialText: String = "",
     val finalText: String = "",
     val error: String? = null,
-    val speechActive: Boolean = false
+    val speechActive: Boolean = false,
+    val recoverable: Boolean = false,
+    val retrying: Boolean = false
 )
 
 sealed interface RecognitionEvent {
@@ -36,7 +38,7 @@ sealed interface RecognitionEvent {
     data object SpeechEnded : RecognitionEvent
     data class PartialResult(val text: String) : RecognitionEvent
     data class FinalResult(val text: String) : RecognitionEvent
-    data class Failure(val message: String) : RecognitionEvent
+    data class Failure(val message: String, val recoverable: Boolean) : RecognitionEvent
 }
 
 internal interface RecognitionCallbacks {
@@ -46,7 +48,7 @@ internal interface RecognitionCallbacks {
     fun onPartial(text: String)
     fun onEndOfSpeech()
     fun onResults(text: String?)
-    fun onError(message: String)
+    fun onError(message: String, recoverable: Boolean = false)
 }
 
 internal interface RecognitionDriver {
@@ -83,7 +85,10 @@ class SpeechRecognitionManager internal constructor(
             _state.value = _state.value.copy(
                 phase = RecognitionPhase.WAITING_FOR_TTS,
                 partialText = "",
-                error = null
+                error = null,
+                speechActive = false,
+                recoverable = false,
+                retrying = false
             )
             active
         }
@@ -120,7 +125,9 @@ class SpeechRecognitionManager internal constructor(
                 partialText = "",
                 finalText = "",
                 error = null,
-                speechActive = false
+                speechActive = false,
+                recoverable = false,
+                retrying = false
             )
             sessionId
         }
@@ -169,21 +176,28 @@ class SpeechRecognitionManager internal constructor(
                 override fun onResults(text: String?) {
                     val result = text?.trim().orEmpty()
                     if (result.isEmpty()) {
-                        onError("Non ho riconosciuto la battuta. Puoi riprovare o avanzare manualmente.")
+                        onError(
+                            "Non ho riconosciuto la battuta. I suggerimenti restano attivi.",
+                            recoverable = true
+                        )
                     } else if (completeResult(id, result)) {
                         onEvent(RecognitionEvent.FinalResult(result))
                         onFinalResult(result)
                     }
                 }
 
-                override fun onError(message: String) {
-                    if (completeError(id, message)) onEvent(RecognitionEvent.Failure(message))
+                override fun onError(message: String, recoverable: Boolean) {
+                    if (completeError(id, message, recoverable)) {
+                        onEvent(RecognitionEvent.Failure(message, recoverable))
+                    }
                 }
             })
             true
         } catch (e: Exception) {
             val message = e.message ?: "Impossibile avviare il riconoscimento vocale."
-            if (completeError(id, message)) onEvent(RecognitionEvent.Failure(message))
+            if (completeError(id, message, recoverable = false)) {
+                onEvent(RecognitionEvent.Failure(message, recoverable = false))
+            }
             false
         }
     }
@@ -214,6 +228,13 @@ class SpeechRecognitionManager internal constructor(
             active
         }
         if (shouldCancel) driver.cancel()
+    }
+
+    fun setRetrying(retrying: Boolean) {
+        synchronized(lock) {
+            if (released || _state.value.phase != RecognitionPhase.ERROR) return
+            _state.value = _state.value.copy(retrying = retrying)
+        }
     }
 
     fun cancel() {
@@ -265,13 +286,15 @@ class SpeechRecognitionManager internal constructor(
                 partialText = "",
                 finalText = text,
                 error = null,
-                speechActive = false
+                speechActive = false,
+                recoverable = false,
+                retrying = false
             )
             true
         }
     }
 
-    private fun completeError(id: Long, message: String): Boolean = synchronized(lock) {
+    private fun completeError(id: Long, message: String, recoverable: Boolean): Boolean = synchronized(lock) {
         if (!isCurrent(id)) {
             false
         } else {
@@ -279,7 +302,9 @@ class SpeechRecognitionManager internal constructor(
             _state.value = _state.value.copy(
                 phase = RecognitionPhase.ERROR,
                 error = message,
-                speechActive = false
+                speechActive = false,
+                recoverable = recoverable,
+                retrying = false
             )
             true
         }
@@ -311,7 +336,7 @@ private class AndroidRecognitionDriver(
             override fun onEndOfSpeech() = callbacks.onEndOfSpeech()
             override fun onError(error: Int) {
                 try {
-                    callbacks.onError(errorMessage(error))
+                    callbacks.onError(errorMessage(error), isRecoverableError(error))
                 } finally {
                     dispose(speechRecognizer)
                 }
@@ -369,7 +394,7 @@ private class AndroidRecognitionDriver(
     private fun errorMessage(error: Int): String = when (error) {
         SpeechRecognizer.ERROR_NO_MATCH,
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-            "Non ho riconosciuto la battuta. Puoi riprovare o avanzare manualmente."
+            "Rilevato silenzio o nessuna corrispondenza. I suggerimenti restano attivi."
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
             "Permesso microfono non concesso."
         SpeechRecognizer.ERROR_NETWORK,
@@ -377,4 +402,8 @@ private class AndroidRecognitionDriver(
             "Riconoscimento vocale non raggiungibile. Controlla la connessione."
         else -> "Errore durante il riconoscimento vocale (codice $error)."
     }
+
+    private fun isRecoverableError(error: Int): Boolean =
+        error == SpeechRecognizer.ERROR_NO_MATCH ||
+            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
 }

@@ -16,6 +16,7 @@ class ProgressiveHintManagerTest {
     fun revealsHintsAtConfiguredSilenceThresholds() = runTest {
         val manager = manager()
         manager.begin(1L, "Essere o non essere", enabled = true, HintTimings(4, 8, 12))
+        assertFalse(manager.state.value.timerRunning)
         manager.onRecognizerReady(1L)
         runCurrent()
 
@@ -39,7 +40,7 @@ class ProgressiveHintManagerTest {
     }
 
     @Test
-    fun speechPausesCountdownAndAReportedPauseStartsANewInterval() = runTest {
+    fun speechPausesCountdownAndSilenceAccumulatesAcrossSpeech() = runTest {
         val manager = manager()
         manager.begin(2L, "Una battuta con più parole", enabled = true, HintTimings())
         manager.onRecognizerReady(2L)
@@ -57,13 +58,16 @@ class ProgressiveHintManagerTest {
         manager.onSpeechEnded(2L)
         runCurrent()
         assertTrue(manager.state.value.timerRunning)
-        advanceTimeBy(12_000)
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(HintLevel.FIRST_WORDS, manager.state.value.level)
+        advanceTimeBy(4_000)
         runCurrent()
         assertEquals(HintLevel.FULL_LINE, manager.state.value.level)
     }
 
     @Test
-    fun recognitionErrorStopsAndResetsCountdownUntilRetryIsReady() = runTest {
+    fun recoverableRecognitionErrorDoesNotResetHintCountdown() = runTest {
         val manager = manager()
         manager.begin(3L, "La mia battuta", enabled = true, HintTimings())
         manager.onRecognizerReady(3L)
@@ -71,16 +75,15 @@ class ProgressiveHintManagerTest {
         advanceTimeBy(2_000)
         manager.onRecognitionError(3L)
         runCurrent()
-        assertFalse(manager.state.value.timerRunning)
-        assertEquals(0L, manager.state.value.elapsedSilenceMillis)
+        assertTrue(manager.state.value.timerRunning)
+        assertEquals(2_000L, manager.state.value.elapsedSilenceMillis)
 
-        advanceTimeBy(5_000)
-        assertEquals(HintLevel.NONE, manager.state.value.level)
-        manager.onRecognizerReady(3L)
-        runCurrent()
-        advanceTimeBy(4_000)
+        advanceTimeBy(2_000)
         runCurrent()
         assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(HintLevel.FIRST_WORDS, manager.state.value.level)
     }
 
     @Test
@@ -94,19 +97,16 @@ class ProgressiveHintManagerTest {
         assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
 
         manager.onRecognitionError(8L)
-        assertFalse(manager.state.value.timerRunning)
-        assertEquals(0L, manager.state.value.elapsedSilenceMillis)
-        advanceTimeBy(5_000)
+        assertTrue(manager.state.value.timerRunning)
+        assertEquals(4_000L, manager.state.value.elapsedSilenceMillis)
+        advanceTimeBy(1_000)
         assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
-        assertFalse(manager.state.value.timerRunning)
 
+        manager.begin(8L, "Questa è una battuta lunga", enabled = true, HintTimings())
         manager.onRecognizerReady(8L)
         runCurrent()
         assertTrue(manager.state.value.timerRunning)
-        advanceTimeBy(4_000)
-        runCurrent()
-        assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
-        advanceTimeBy(4_000)
+        advanceTimeBy(3_000)
         runCurrent()
 
         assertEquals(HintLevel.FIRST_WORDS, manager.state.value.level)
@@ -114,10 +114,10 @@ class ProgressiveHintManagerTest {
         manager.begin(9L, "Una nuova battuta", enabled = true, HintTimings())
         assertEquals(HintLevel.NONE, manager.state.value.level)
         assertFalse(manager.state.value.timerRunning)
-        manager.onRecognizerReady(8L)
+        manager.onRecognitionError(8L)
         runCurrent()
         assertFalse(manager.state.value.timerRunning)
-
+        assertEquals(HintLevel.NONE, manager.state.value.level)
         manager.onRecognizerReady(9L)
         runCurrent()
         assertTrue(manager.state.value.timerRunning)
@@ -153,11 +153,19 @@ class ProgressiveHintManagerTest {
         manager.begin(6L, "Batti questa", enabled = true, HintTimings())
         manager.onRecognizerReady(6L)
         runCurrent()
+        advanceTimeBy(2_000)
         manager.begin(7L, "Nuova battuta", enabled = true, HintTimings())
+        assertEquals(HintLevel.NONE, manager.state.value.level)
+        assertEquals(0L, manager.state.value.elapsedSilenceMillis)
+        assertFalse(manager.state.value.timerRunning)
         manager.onRecognizerReady(6L)
         runCurrent()
-        advanceTimeBy(20_000)
-        assertEquals(HintLevel.NONE, manager.state.value.level)
+        assertFalse(manager.state.value.timerRunning)
+        manager.onRecognizerReady(7L)
+        runCurrent()
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
 
         manager.cancel()
         advanceTimeBy(20_000)

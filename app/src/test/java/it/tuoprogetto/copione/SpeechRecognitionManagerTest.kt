@@ -13,12 +13,14 @@ class SpeechRecognitionManagerTest {
         var permissionGranted: Boolean = true
     ) : RecognitionDriver {
         var callbacks: RecognitionCallbacks? = null
+        var startCalls = 0
         var cancelCalls = 0
         var stopCalls = 0
         var destroyed = false
 
         override fun hasRecordAudioPermission() = permissionGranted
         override fun start(callbacks: RecognitionCallbacks) {
+            startCalls++
             this.callbacks = callbacks
         }
         override fun stopListening() {
@@ -61,20 +63,62 @@ class SpeechRecognitionManagerTest {
         val driver = FakeDriver()
         val manager = SpeechRecognitionManager(driver)
         var finalCount = 0
+        var failure: RecognitionEvent.Failure? = null
 
-        assertTrue(manager.startListening { finalCount++ })
+        assertTrue(manager.startListening(
+            onEvent = { event ->
+                if (event is RecognitionEvent.Failure) failure = event
+            }
+        ) { finalCount++ })
         val firstCallbacks = driver.callbacks!!
         firstCallbacks.onPartial("Risultato parziale")
-        firstCallbacks.onError("Timeout")
+        firstCallbacks.onError("Timeout", recoverable = true)
         assertEquals(RecognitionPhase.ERROR, manager.state.value.phase)
         assertEquals("Timeout", manager.state.value.error)
+        assertTrue(manager.state.value.recoverable)
+        assertTrue(failure?.recoverable == true)
         assertEquals("Risultato parziale", manager.state.value.partialText)
         assertEquals(0, finalCount)
 
+        manager.setRetrying(true)
+        assertTrue(manager.state.value.retrying)
         assertTrue(manager.startListening { finalCount++ })
         assertEquals("", manager.state.value.partialText)
+        assertFalse(manager.state.value.retrying)
         driver.callbacks!!.onResults("Risposta")
         assertEquals(1, finalCount)
+    }
+
+    @Test
+    fun lateResultsFromAnEndedRecognitionSessionCannotReplaceTheRetry() {
+        val driver = FakeDriver()
+        val manager = SpeechRecognitionManager(driver)
+
+        assertTrue(manager.startListening {})
+        val oldCallbacks = driver.callbacks!!
+        oldCallbacks.onError("Timeout", recoverable = true)
+
+        assertTrue(manager.startListening {})
+        val currentCallbacks = driver.callbacks!!
+        assertEquals(2, driver.startCalls)
+
+        oldCallbacks.onResults("Risultato tardivo")
+        assertEquals(RecognitionPhase.LISTENING, manager.state.value.phase)
+        assertEquals("", manager.state.value.finalText)
+
+        currentCallbacks.onResults("Risultato corretto")
+        assertEquals(RecognitionPhase.COMPLETED, manager.state.value.phase)
+        assertEquals("Risultato corretto", manager.state.value.finalText)
+    }
+
+    @Test
+    fun activeRecognitionCannotBeStartedTwice() {
+        val driver = FakeDriver()
+        val manager = SpeechRecognitionManager(driver)
+
+        assertTrue(manager.startListening {})
+        assertFalse(manager.startListening {})
+        assertEquals(1, driver.startCalls)
     }
 
     @Test

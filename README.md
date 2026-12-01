@@ -111,8 +111,11 @@ l'app ascolta la tua battuta. La modalità **Allenamento** è attiva per imposta
 confronta il risultato definitivo con il copione e avanza automaticamente dal punteggio dell'85%
 in su. Se il punteggio è inferiore, mostra le parole mancanti, aggiunte o sostituite e puoi
 continuare la trascrizione, ripetere la battuta o usare **Prosegui comunque**. Le parole parziali
-riconosciute restano disponibili tra i tentativi. Puoi terminare o annullare l'ascolto; in modalità
-Allenamento l'avanzamento manuale resta sempre disponibile. L'autoplay temporizzato è sospeso.
+riconosciute restano disponibili scegliendo **Continua**; **Riprova** azzera trascrizione e
+punteggio e valuta il nuovo tentativo separatamente. Dopo un timeout di silenzio l'ascolto può
+riavviarsi automaticamente fino a tre volte, con almeno un secondo tra le sessioni; se non riesce,
+puoi riattivarlo manualmente. Puoi terminare o annullare l'ascolto; in modalità Allenamento
+l'avanzamento manuale resta sempre disponibile. L'autoplay temporizzato è sospeso.
 La corrispondenza è un aiuto per l'esercizio, non una valutazione della recitazione.
 
 Nella schermata **Modalità di prova** puoi attivare i **Suggerimenti progressivi**: dopo 4, 8 e 12
@@ -120,9 +123,11 @@ secondi di silenzio vengono mostrati rispettivamente la prima parola, le prime q
 battuta completa. Gli intervalli sono configurabili, devono restare crescenti e si salvano sul
 telefono. Il suggerimento può essere richiesto anche manualmente con **Suggerimento**. Gli aiuti
 sono solo visivi e non fanno avanzare la prova. Il rilevamento delle pause dipende dagli eventi
-forniti dal servizio SpeechRecognizer installato; Android non garantisce il rilevamento uniforme
-delle pause durante una singola frase e i livelli RMS del microfono non vengono usati da soli per
-decidere che l'attore abbia parlato.
+forniti dal servizio SpeechRecognizer installato. Il conteggio parte quando il riconoscitore è pronto,
+continua attraverso i timeout e somma gli intervalli tra gli eventi di parlato. Android non garantisce
+il rilevamento uniforme delle pause durante una frase: i tempi sono una stima, non una misurazione
+acustica accurata; i livelli RMS del microfono non vengono usati da soli per decidere che l'attore
+abbia parlato.
 
 ### Training (memoria)
 In **Modo** scegli come vedere le tue battute:

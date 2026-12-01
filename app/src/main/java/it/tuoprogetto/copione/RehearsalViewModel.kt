@@ -146,6 +146,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     private var userDone: CompletableDeferred<Unit>? = null
     private var lineVerificationSession: LineVerificationSession? = null
     private var activeTurnId = 0L
+    private var recognitionAttemptId = 0L
+    private var recognitionRetryJob: Job? = null
+    private var automaticRecognitionRetries = 0
 
     // Toni di voce: ogni personaggio ne ha uno leggermente diverso, così si distinguono.
     private val womenPitches = listOf(1.15f, 1.3f, 1.05f, 1.22f)
@@ -421,6 +424,8 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     fun setMicrophoneMode(enabled: Boolean) {
         if (!enabled) {
             preservePartialTranscript()
+            cancelRecognitionRetry()
+            recognitionAttemptId++
             speechRecognition.cancel()
             progressiveHints.cancel()
             _state.update { it.copy(microphoneMode = false) }
@@ -432,15 +437,17 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
 
         if (!speechRecognition.isAvailable) {
             val message = "Il riconoscimento vocale non è disponibile su questo dispositivo."
+            cancelRecognitionRetry()
             speechRecognition.reportError(message)
-            progressiveHints.onRecognitionCancelled(activeTurnId)
+            progressiveHints.cancel()
             _state.update { it.copy(microphoneMode = false, error = message) }
             return
         }
         if (!speechRecognition.hasRecordAudioPermission) {
             val message = "Permesso microfono non concesso."
+            cancelRecognitionRetry()
             speechRecognition.reportError(message)
-            progressiveHints.onRecognitionCancelled(activeTurnId)
+            progressiveHints.cancel()
             _state.update { it.copy(microphoneMode = false, error = message) }
             return
         }
@@ -455,8 +462,10 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onMicrophonePermissionDenied() {
         val message = "Permesso microfono non concesso."
+        cancelRecognitionRetry()
+        recognitionAttemptId++
         speechRecognition.reportError(message)
-        progressiveHints.onRecognitionCancelled(activeTurnId)
+        progressiveHints.cancel()
         _state.update { it.copy(microphoneMode = false, error = message) }
         val s = _state.value
         val line = s.script?.lines?.getOrNull(s.currentIndex)
@@ -517,7 +526,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun retryRecognition() {
-        continueRecognition()
+        repeatRecognition()
     }
 
     fun continueRecognition() {
@@ -526,6 +535,8 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
             recognitionPhase == RecognitionPhase.LISTENING ||
             recognitionPhase == RecognitionPhase.PROCESSING
         ) return
+        cancelRecognitionRetry()
+        automaticRecognitionRetries = 0
         userDone?.let { startListeningForTurn(activeTurnId, it) }
     }
 
@@ -533,6 +544,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         if (!_state.value.microphoneMode) return
         val done = userDone ?: return
         if (done.isCompleted) return
+        cancelRecognitionRetry()
+        recognitionAttemptId++
+        automaticRecognitionRetries = 0
         lineVerificationSession?.repeatFromStart()?.let { verification ->
             _state.update { it.copy(lineVerification = verification) }
         }
@@ -543,6 +557,8 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelRecognition() {
         preservePartialTranscript()
+        cancelRecognitionRetry()
+        recognitionAttemptId++
         speechRecognition.cancel()
         progressiveHints.onRecognitionCancelled(activeTurnId)
     }
@@ -741,6 +757,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                     // che passi il tempo stimato dal testo della mia battuta.
                     val d = CompletableDeferred<Unit>()
                     activeTurnId++
+                    recognitionAttemptId++
+                    cancelRecognitionRetry()
+                    automaticRecognitionRetries = 0
                     val turnId = activeTurnId
                     userDone = d
                     lineVerificationSession = if (
@@ -771,12 +790,20 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                     } catch (e: TtsException) {
                         // il servizio cloud non funziona e il ripiego sulla voce del telefono è disattivato
                         _state.update { it.copy(playing = false, waitingForMe = false, error = e.message) }
+                        cancelRecognitionRetry()
+                        recognitionAttemptId++
                         speechRecognition.cancel()
+                        progressiveHints.cancel()
                         return@launch
                     }
                 }
                 pos++
             }
+            cancelRecognitionRetry()
+            recognitionAttemptId++
+            automaticRecognitionRetries = 0
+            speechRecognition.cancel()
+            progressiveHints.cancel()
             lineVerificationSession = null
             _state.update {
                 it.copy(
@@ -796,6 +823,8 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         if (!_state.value.microphoneMode || activeTurnId != turnId || userDone !== done || done.isCompleted) return
         val phase = speechRecognition.state.value.phase
         if (phase == RecognitionPhase.LISTENING || phase == RecognitionPhase.PROCESSING) return
+        cancelRecognitionRetry()
+        val attemptId = ++recognitionAttemptId
         val current = _state.value
         val line = current.script?.lines?.getOrNull(current.currentIndex) ?: return
         if (current.lineVerificationEnabled && lineVerificationSession == null) {
@@ -812,7 +841,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         }
         val started = speechRecognition.startListening(
             onEvent = { event ->
-                if (activeTurnId != turnId || userDone !== done || done.isCompleted) return@startListening
+                if (!isCurrentRecognitionAttempt(turnId, done, attemptId)) return@startListening
                 when (event) {
                     RecognitionEvent.Ready -> progressiveHints.onRecognizerReady(turnId)
                     RecognitionEvent.SpeechStarted -> progressiveHints.onSpeechStarted(turnId)
@@ -832,11 +861,15 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                         )?.let { verification ->
                             _state.update { it.copy(lineVerification = verification) }
                         }
+                        if (event.recoverable) {
+                            scheduleRecognitionRetry(turnId, done, attemptId)
+                        }
                     }
                 }
             }
         ) {
-            if (activeTurnId != turnId || userDone !== done || done.isCompleted) return@startListening
+            if (!isCurrentRecognitionAttempt(turnId, done, attemptId)) return@startListening
+            cancelRecognitionRetry()
             stopAutoTimer()
             val verification = lineVerificationSession
             if (_state.value.lineVerificationEnabled && verification != null) {
@@ -858,6 +891,45 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun isCurrentRecognitionAttempt(
+        turnId: Long,
+        done: CompletableDeferred<Unit>,
+        attemptId: Long
+    ): Boolean =
+        activeTurnId == turnId &&
+            recognitionAttemptId == attemptId &&
+            userDone === done &&
+            !done.isCompleted
+
+    private fun scheduleRecognitionRetry(
+        turnId: Long,
+        done: CompletableDeferred<Unit>,
+        failedAttemptId: Long
+    ) {
+        if (!isCurrentRecognitionAttempt(turnId, done, failedAttemptId)) return
+        if (automaticRecognitionRetries >= MAX_AUTOMATIC_RECOGNITION_RETRIES) {
+            speechRecognition.setRetrying(false)
+            return
+        }
+
+        automaticRecognitionRetries++
+        speechRecognition.setRetrying(true)
+        recognitionRetryJob?.cancel()
+        recognitionRetryJob = viewModelScope.launch {
+            delay(MIN_RECOGNITION_RETRY_INTERVAL_MILLIS)
+            if (!isCurrentRecognitionAttempt(turnId, done, failedAttemptId)) return@launch
+            recognitionRetryJob = null
+            speechRecognition.setRetrying(false)
+            startListeningForTurn(turnId, done)
+        }
+    }
+
+    private fun cancelRecognitionRetry() {
+        recognitionRetryJob?.cancel()
+        recognitionRetryJob = null
+        speechRecognition.setRetrying(false)
+    }
+
     /** "Ho detto la mia battuta": si passa alla successiva. */
     fun userFinished() {
         val done = userDone ?: return
@@ -867,6 +939,8 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(lineVerification = lineVerificationSession?.state ?: it.lineVerification) }
         }
         if (done.complete(Unit)) {
+            cancelRecognitionRetry()
+            recognitionAttemptId++
             speechRecognition.cancel()
             progressiveHints.cancel()
             stopAutoTimer()
@@ -880,6 +954,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun stopEverything() {
         activeTurnId++
+        recognitionAttemptId++
+        automaticRecognitionRetries = 0
+        cancelRecognitionRetry()
         job?.cancel()
         job = null
         autoJob?.cancel()
@@ -1180,6 +1257,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        const val MAX_AUTOMATIC_RECOGNITION_RETRIES = 3
+        const val MIN_RECOGNITION_RETRY_INTERVAL_MILLIS = 1_000L
+
         /** Quante battute degli altri si preparano in anticipo, e in quante righe seguenti si cercano. */
         const val PREFETCH_COUNT = 3
         const val PREFETCH_WINDOW = 30

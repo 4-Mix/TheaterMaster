@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -295,7 +297,7 @@ fun RehearsalScreen(
     // Tengo la battuta corrente in vista
     LaunchedEffect(state.currentIndex, rows) {
         val pos = rows.indexOfFirst { it is ScriptRow.Line && it.index == state.currentIndex }
-        if (pos >= 0) listState.animateScrollToItem(pos)
+        if (pos >= 0) listState.animateScrollToItem(pos + 3)
     }
 
     if (showScenes) {
@@ -315,38 +317,47 @@ fun RehearsalScreen(
         ModeDialog(state, vm, onRequestMicrophonePermission) { showMode = false }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Sei: ${state.myCharacter}", fontWeight = FontWeight.Bold)
-            TextButton(onClick = vm::changeCharacter) { Text("Cambia") }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (script.scenes.size > 1) {
-                ToolbarButton("Scene ${state.selectedScenes.size}/${script.scenes.size}", Modifier.weight(1f)) {
-                    showScenes = true
-                }
-            }
-            ToolbarButton("Voci", Modifier.weight(1f), onOpenVoices)
-            ToolbarButton("Modalità", Modifier.weight(1f)) { showMode = true }
-        }
-        Text(
-            modeSummary(state),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-        )
-
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = { RehearsalActionBar(state, vm) }
+    ) { contentPadding ->
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sei: ${state.myCharacter}", fontWeight = FontWeight.Bold)
+                    TextButton(onClick = vm::changeCharacter) { Text("Cambia") }
+                }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (script.scenes.size > 1) {
+                        ToolbarButton("Scene ${state.selectedScenes.size}/${script.scenes.size}", Modifier.weight(1f)) {
+                            showScenes = true
+                        }
+                    }
+                    ToolbarButton("Voci", Modifier.weight(1f), onOpenVoices)
+                    ToolbarButton("Modalità", Modifier.weight(1f)) { showMode = true }
+                }
+            }
+            item {
+                Text(
+                    modeSummary(state),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
             items(rows) { row ->
                 when (row) {
                     is ScriptRow.Header -> Text(
@@ -361,7 +372,6 @@ fun RehearsalScreen(
                         val line = script.lines[i]
                         val isMine = line.character == state.myCharacter
                         val isCurrent = i == state.currentIndex
-                        // Le mie battute che non ho ancora detto (e che non ho chiesto di vedere)
                         val upcoming = isMine && i >= state.currentIndex && !(isCurrent && state.hintShown)
                         val hidden = upcoming && state.studyMode == StudyMode.NASCONDI
                         val masked: Set<Int> =
@@ -374,7 +384,6 @@ fun RehearsalScreen(
                             } else {
                                 emptySet()
                             }
-
                         val color = when {
                             isCurrent -> MaterialTheme.colorScheme.primaryContainer
                             isMine -> MaterialTheme.colorScheme.secondaryContainer
@@ -392,165 +401,203 @@ fun RehearsalScreen(
                     }
                 }
             }
-        }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    state.cloud.notice?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                    }
+                    if (state.microphoneMode && state.recognition.phase == RecognitionPhase.WAITING_FOR_TTS) {
+                        Text("Attendo che termini la battuta precedente…", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (state.microphoneMode && !state.waitingForMe && state.recognition.finalText.isNotBlank()) {
+                        Text(
+                            "Ultima battuta riconosciuta: ${state.recognition.finalText}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
 
-        // Comandi
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            state.cloud.notice?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                    if (state.waitingForMe) {
+                        Text("Tocca a te!", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        if (state.microphoneMode) {
+                            val recognition = state.recognition
+                            Text(
+                                when (recognition.phase) {
+                                    RecognitionPhase.WAITING_FOR_TTS -> "Attendo che termini la battuta precedente…"
+                                    RecognitionPhase.LISTENING -> "● Ascolto la tua battuta"
+                                    RecognitionPhase.PROCESSING -> "Elaboro il riconoscimento…"
+                                    RecognitionPhase.COMPLETED -> if (
+                                        state.lineVerificationEnabled && !state.lineVerification.autoAdvanced
+                                    ) {
+                                        "Trascrizione pronta: verifica il risultato o riprova."
+                                    } else {
+                                        "Battuta riconosciuta."
+                                    }
+                                    RecognitionPhase.ERROR -> when {
+                                        recognition.retrying -> "Rilevato silenzio: riavvio ascolto…"
+                                        recognition.recoverable ->
+                                            "Ascolto in pausa; i suggerimenti continuano. Puoi riattivare il microfono."
+                                        else -> "Riconoscimento non riuscito."
+                                    }
+                                    RecognitionPhase.IDLE -> "Riconoscimento in attesa."
+                                },
+                                color = if (recognition.phase == RecognitionPhase.LISTENING) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (recognition.phase == RecognitionPhase.LISTENING) {
+                                Text(
+                                    if (state.progressiveHint.speechActive) "Voce rilevata" else "In attesa della tua battuta",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            if (state.lineVerificationEnabled) {
+                                state.lineVerification.previewTranscript.takeIf { it.isNotBlank() }?.let {
+                                    Text("Trascrizione: $it", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                state.lineVerification.result?.let { result ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            "${if (recognition.phase == RecognitionPhase.ERROR) "Corrispondenza parziale" else "Corrispondenza"}: ${result.scorePercent}% (soglia ${LineMatcher.DEFAULT_THRESHOLD_PERCENT}%)",
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (result.scorePercent >= LineMatcher.DEFAULT_THRESHOLD_PERCENT) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            }
+                                        )
+                                        result.differences.forEach { difference ->
+                                            Text(
+                                                when (difference.type) {
+                                                    WordDifferenceType.MISSING -> "Mancante: ${difference.expectedWord}"
+                                                    WordDifferenceType.ADDED -> "Aggiunta: ${difference.recognizedWord}"
+                                                    WordDifferenceType.REPLACED ->
+                                                        "Sostituita: ${difference.expectedWord} → ${difference.recognizedWord}"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                recognition.partialText.takeIf { it.isNotBlank() }?.let {
+                                    Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                recognition.finalText.takeIf { it.isNotBlank() }?.let {
+                                    Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            recognition.error?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error)
+                            }
+                            state.progressiveHint.suggestion?.let { suggestion ->
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            if (state.progressiveHint.isAutomatic) {
+                                                "Suggerimento progressivo · ${state.progressiveHint.level.label}"
+                                            } else {
+                                                "Suggerimento"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(suggestion)
+                                    }
+                                }
+                            }
+                            if (state.automaticHintsEnabled) {
+                                Text(
+                                    "I tempi dei suggerimenti sono una stima basata sugli eventi vocali del riconoscitore.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                    if (state.autoWaitMillis > 0) {
+                        AutoProgress(state.currentIndex, state.autoWaitMillis)
+                    }
+                }
             }
-            if (state.microphoneMode && state.recognition.phase == RecognitionPhase.WAITING_FOR_TTS) {
-                Text("Attendo che termini la battuta precedente…", style = MaterialTheme.typography.bodySmall)
-            }
-            if (state.microphoneMode && !state.waitingForMe && state.recognition.finalText.isNotBlank()) {
-                Text(
-                    "Ultima battuta riconosciuta: ${state.recognition.finalText}",
-                    style = MaterialTheme.typography.bodySmall
-                )
+        }
+    }
+}
+
+@Composable
+private fun RehearsalActionBar(state: UiState, vm: RehearsalViewModel) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().imePadding(),
+        tonalElevation = 3.dp
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.waitingForMe && state.microphoneMode) {
+                val recognition = state.recognition
+                when (recognition.phase) {
+                    RecognitionPhase.LISTENING ->
+                        OutlinedButton(onClick = vm::stopRecognition, modifier = Modifier.fillMaxWidth()) {
+                            Text("Interrompi ascolto")
+                        }
+                    RecognitionPhase.PROCESSING ->
+                        OutlinedButton(onClick = vm::cancelRecognition, modifier = Modifier.fillMaxWidth()) {
+                            Text("Annulla ascolto")
+                        }
+                    RecognitionPhase.ERROR, RecognitionPhase.IDLE -> {
+                        val canContinue = state.lineVerificationEnabled &&
+                            state.lineVerification.transcript.isNotBlank()
+                        if (canContinue) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = vm::continueRecognition,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Continua") }
+                                TextButton(
+                                    onClick = vm::retryRecognition,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Riprova") }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = vm::retryRecognition,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Riprova ascolto") }
+                        }
+                    }
+                    RecognitionPhase.COMPLETED -> {
+                        if (state.lineVerificationEnabled && !state.lineVerification.autoAdvanced) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = vm::continueRecognition,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Continua") }
+                                TextButton(
+                                    onClick = vm::retryRecognition,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Riprova") }
+                            }
+                        }
+                    }
+                    RecognitionPhase.WAITING_FOR_TTS -> Unit
+                }
             }
 
             if (state.waitingForMe) {
-                Text("Tocca a te!", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                if (state.microphoneMode) {
-                    val recognition = state.recognition
-                    Text(
-                        when (recognition.phase) {
-                            RecognitionPhase.WAITING_FOR_TTS -> "Attendo che termini la battuta precedente…"
-                            RecognitionPhase.LISTENING -> "● Ascolto la tua battuta"
-                            RecognitionPhase.PROCESSING -> "Elaboro il riconoscimento…"
-                            RecognitionPhase.COMPLETED -> if (
-                                state.lineVerificationEnabled && !state.lineVerification.autoAdvanced
-                            ) {
-                                "Trascrizione pronta: verifica il risultato o riprova."
-                            } else {
-                                "Battuta riconosciuta."
-                            }
-                            RecognitionPhase.ERROR -> "Riconoscimento non riuscito."
-                            RecognitionPhase.IDLE -> "Riconoscimento in attesa."
-                        },
-                        color = if (recognition.phase == RecognitionPhase.LISTENING) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                    if (recognition.phase == RecognitionPhase.LISTENING) {
-                        Text(
-                            if (state.progressiveHint.speechActive) "Voce rilevata" else "In attesa della tua battuta",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                    if (state.lineVerificationEnabled) {
-                        state.lineVerification.previewTranscript.takeIf { it.isNotBlank() }?.let {
-                            Text("Trascrizione: $it", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        state.lineVerification.result?.let { result ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    "${if (recognition.phase == RecognitionPhase.ERROR) "Corrispondenza parziale" else "Corrispondenza"}: ${result.scorePercent}% (soglia ${LineMatcher.DEFAULT_THRESHOLD_PERCENT}%)",
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (result.scorePercent >= LineMatcher.DEFAULT_THRESHOLD_PERCENT) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.error
-                                    }
-                                )
-                                result.differences.forEach { difference ->
-                                    Text(
-                                        when (difference.type) {
-                                            WordDifferenceType.MISSING -> "Mancante: ${difference.expectedWord}"
-                                            WordDifferenceType.ADDED -> "Aggiunta: ${difference.recognizedWord}"
-                                            WordDifferenceType.REPLACED ->
-                                                "Sostituita: ${difference.expectedWord} → ${difference.recognizedWord}"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        recognition.partialText.takeIf { it.isNotBlank() }?.let {
-                            Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        recognition.finalText.takeIf { it.isNotBlank() }?.let {
-                            Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    recognition.error?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error)
-                    }
-                    state.progressiveHint.suggestion?.let { suggestion ->
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    if (state.progressiveHint.isAutomatic) {
-                                        "Suggerimento progressivo · ${state.progressiveHint.level.label}"
-                                    } else {
-                                        "Suggerimento"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(suggestion)
-                            }
-                        }
-                    }
-                    when (recognition.phase) {
-                        RecognitionPhase.LISTENING -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = vm::stopRecognition) { Text("Termina ascolto") }
-                            TextButton(onClick = vm::cancelRecognition) { Text("Annulla") }
-                        }
-                        RecognitionPhase.PROCESSING ->
-                            TextButton(onClick = vm::cancelRecognition) { Text("Annulla") }
-                        RecognitionPhase.ERROR, RecognitionPhase.IDLE -> {
-                            val canContinue = state.lineVerification.transcript.isNotBlank()
-                            if (state.lineVerificationEnabled && canContinue) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = vm::continueRecognition,
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Continua") }
-                                    TextButton(
-                                        onClick = vm::repeatRecognition,
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Ripeti battuta") }
-                                }
-                            } else {
-                                OutlinedButton(onClick = vm::continueRecognition) {
-                                    Text("Riprova ascolto")
-                                }
-                            }
-                        }
-                        RecognitionPhase.COMPLETED -> {
-                            if (state.lineVerificationEnabled && !state.lineVerification.autoAdvanced) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = vm::continueRecognition,
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Continua") }
-                                    TextButton(
-                                        onClick = vm::repeatRecognition,
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Ripeti battuta") }
-                                }
-                            }
-                        }
-                        else -> Unit
-                    }
-                }
-                if (state.autoWaitMillis > 0) {
-                    AutoProgress(state.currentIndex, state.autoWaitMillis)
-                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = vm::userFinished, modifier = Modifier.weight(1f)) {
                         Text(
@@ -566,8 +613,7 @@ fun RehearsalScreen(
                         Text("Suggerimento")
                     }
                 }
-            }
-            if (state.playing) {
+            } else if (state.playing) {
                 OutlinedButton(onClick = vm::pause, modifier = Modifier.fillMaxWidth()) { Text("Pausa") }
             } else {
                 Button(onClick = vm::start, modifier = Modifier.fillMaxWidth()) {
