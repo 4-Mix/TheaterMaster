@@ -103,6 +103,24 @@ stimato dal testo: una pausa iniziale, poi circa 0,43 s a parola, più pause per
 Normale o Veloce. Una barra mostra il tempo che resta; puoi comunque toccare **Avanti subito**
 per saltare l'attesa. Con l'autoplay spento resta il comportamento manuale.
 
+### Prova con microfono
+In **Modalità** puoi attivare **Prova con microfono**. L'app chiede il permesso microfono solo quando
+attivi questa opzione e usa il servizio di riconoscimento vocale disponibile sul dispositivo in
+lingua italiana (`it-IT`). Dopo che la voce degli altri personaggi ha terminato la riproduzione,
+l'app ascolta la tua battuta e passa alla successiva quando riceve un risultato definitivo.
+Puoi vedere la trascrizione, terminare o annullare l'ascolto, riprovare dopo un errore oppure
+avanzare manualmente. In questa modalità l'autoplay temporizzato è sospeso; la trascrizione non
+viene confrontata con il copione e non è fornita una valutazione della recitazione.
+
+Nella schermata **Modalità di prova** puoi attivare i **Suggerimenti progressivi**: dopo 4, 8 e 12
+secondi di silenzio vengono mostrati rispettivamente la prima parola, le prime quattro parole e la
+battuta completa. Gli intervalli sono configurabili, devono restare crescenti e si salvano sul
+telefono. Il suggerimento può essere richiesto anche manualmente con **Suggerimento**. Gli aiuti
+sono solo visivi e non fanno avanzare la prova. Il rilevamento delle pause dipende dagli eventi
+forniti dal servizio SpeechRecognizer installato; Android non garantisce il rilevamento uniforme
+delle pause durante una singola frase e i livelli RMS del microfono non vengono usati da soli per
+decidere che l'attore abbia parlato.
+
 ### Training (memoria)
 In **Modo** scegli come vedere le tue battute:
 - **Mostra**: sempre visibili.
@@ -212,6 +230,8 @@ app/src/main/java/it/tuoprogetto/copione/
     Pacing.kt                   calcolo del tempo di attesa per l'autoplay
     Training.kt                 modalità Mostra / Nascondi / Training e scelta delle parole nascoste
     SpeechPlayer.kt             sintetizzatore vocale del telefono
+    SpeechRecognitionManager.kt riconoscimento vocale Android per la prova con microfono
+    ProgressiveHintManager.kt suggerimenti visivi temporizzati durante la prova con microfono
     CloudState.kt               stato delle voci cloud mostrato nelle schermate
     tts/TtsConfig.kt            lettura e controllo del file tts-config.json
     tts/TtsProvider.kt          interfaccia comune dei servizi + errori
@@ -228,7 +248,8 @@ app/src/main/java/it/tuoprogetto/copione/
     RehearsalViewModel.kt       logica della prova a battute
     MainActivity.kt             schermate: importa, scegli personaggio, prova
 app/debug.keystore              chiave di firma fissa (solo per uso personale)
-app/src/test/...                test di parser, libreria, autoplay, training e voci cloud
+app/src/test/...                test di parser, libreria, autoplay, training, voci cloud,
+                                riconoscimento e suggerimenti progressivi
 tts-config.example.json         modello del file con le chiavi (da copiare e compilare)
 ```
 

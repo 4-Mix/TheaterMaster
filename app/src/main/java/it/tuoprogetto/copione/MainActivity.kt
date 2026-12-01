@@ -75,6 +75,11 @@ class MainActivity : ComponentActivity() {
                 val state by vm.state.collectAsState()
                 var showVoices by rememberSaveable { mutableStateOf(false) }
                 var showCloud by rememberSaveable { mutableStateOf(false) }
+                val microphonePermission = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) vm.setMicrophoneMode(true) else vm.onMicrophonePermissionDenied()
+                }
 
                 // Il tasto indietro del telefono: prova -> scelta personaggio -> elenco copioni
                 BackHandler(enabled = state.script != null && !showVoices) { vm.back() }
@@ -86,7 +91,21 @@ class MainActivity : ComponentActivity() {
                             state.script == null -> LibraryScreen(state, vm) { showCloud = true }
                             state.myCharacter == null -> CharacterScreen(state, vm)
                             showVoices -> VoicesScreen(state, vm) { showVoices = false }
-                            else -> RehearsalScreen(state, vm) { showVoices = true }
+                            else -> RehearsalScreen(
+                                state,
+                                vm,
+                                onOpenVoices = {
+                                    vm.cancelRecognition()
+                                    showVoices = true
+                                },
+                                onRequestMicrophonePermission = {
+                                    if (vm.canUseSpeechRecognition()) {
+                                        microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        vm.setMicrophoneMode(true)
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -253,12 +272,18 @@ private fun modeSummary(s: UiState): String {
         StudyMode.NASCONDI -> "Battute nascoste"
         StudyMode.TRAINING -> "Training ${s.trainingLevel.label.lowercase()}"
     }
-    val auto = if (s.autoplay) " · Autoplay ${s.autoSpeed.label.lowercase()}" else ""
-    return mode + auto
+    val auto = if (s.autoplay && !s.microphoneMode) " · Autoplay ${s.autoSpeed.label.lowercase()}" else ""
+    val microphone = if (s.microphoneMode) " · Prova con microfono" else ""
+    return mode + auto + microphone
 }
 
 @Composable
-fun RehearsalScreen(state: UiState, vm: RehearsalViewModel, onOpenVoices: () -> Unit) {
+fun RehearsalScreen(
+    state: UiState,
+    vm: RehearsalViewModel,
+    onOpenVoices: () -> Unit,
+    onRequestMicrophonePermission: () -> Unit
+) {
     val script = state.script ?: return
     val listState = rememberLazyListState()
     var showScenes by rememberSaveable { mutableStateOf(false) }
@@ -287,7 +312,7 @@ fun RehearsalScreen(state: UiState, vm: RehearsalViewModel, onOpenVoices: () -> 
     }
 
     if (showMode) {
-        ModeDialog(state, vm) { showMode = false }
+        ModeDialog(state, vm, onRequestMicrophonePermission) { showMode = false }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -375,15 +400,99 @@ fun RehearsalScreen(state: UiState, vm: RehearsalViewModel, onOpenVoices: () -> 
             state.cloud.notice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
             }
+            if (state.microphoneMode && state.recognition.phase == RecognitionPhase.WAITING_FOR_TTS) {
+                Text("Attendo che termini la battuta precedente…", style = MaterialTheme.typography.bodySmall)
+            }
+            if (state.microphoneMode && !state.waitingForMe && state.recognition.finalText.isNotBlank()) {
+                Text(
+                    "Ultima battuta riconosciuta: ${state.recognition.finalText}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
 
             if (state.waitingForMe) {
                 Text("Tocca a te!", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                if (state.microphoneMode) {
+                    val recognition = state.recognition
+                    Text(
+                        when (recognition.phase) {
+                            RecognitionPhase.WAITING_FOR_TTS -> "Attendo che termini la battuta precedente…"
+                            RecognitionPhase.LISTENING -> "● Ascolto la tua battuta"
+                            RecognitionPhase.PROCESSING -> "Elaboro il riconoscimento…"
+                            RecognitionPhase.COMPLETED -> "Battuta riconosciuta."
+                            RecognitionPhase.ERROR -> "Riconoscimento non riuscito."
+                            RecognitionPhase.IDLE -> "Riconoscimento in attesa."
+                        },
+                        color = if (recognition.phase == RecognitionPhase.LISTENING) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    if (recognition.phase == RecognitionPhase.LISTENING) {
+                        Text(
+                            if (state.progressiveHint.speechActive) "Voce rilevata" else "In attesa della tua battuta",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    recognition.partialText.takeIf { it.isNotBlank() }?.let {
+                        Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    recognition.finalText.takeIf { it.isNotBlank() }?.let {
+                        Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
+                    }
+                    recognition.error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.progressiveHint.suggestion?.let { suggestion ->
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    if (state.progressiveHint.isAutomatic) {
+                                        "Suggerimento progressivo · ${state.progressiveHint.level.label}"
+                                    } else {
+                                        "Suggerimento"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(suggestion)
+                            }
+                        }
+                    }
+                    when (recognition.phase) {
+                        RecognitionPhase.LISTENING -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = vm::stopRecognition) { Text("Termina ascolto") }
+                            TextButton(onClick = vm::cancelRecognition) { Text("Annulla") }
+                        }
+                        RecognitionPhase.PROCESSING ->
+                            TextButton(onClick = vm::cancelRecognition) { Text("Annulla") }
+                        RecognitionPhase.ERROR, RecognitionPhase.IDLE ->
+                            OutlinedButton(onClick = onRequestMicrophonePermission) { Text("Riprova ascolto") }
+                        else -> Unit
+                    }
+                }
                 if (state.autoWaitMillis > 0) {
                     AutoProgress(state.currentIndex, state.autoWaitMillis)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = vm::userFinished, modifier = Modifier.weight(1f)) {
-                        Text(if (state.autoWaitMillis > 0) "Avanti subito" else "Fatto, avanti")
+                        Text(
+                            when {
+                                state.microphoneMode -> "Avanti manualmente"
+                                state.autoWaitMillis > 0 -> "Avanti subito"
+                                else -> "Fatto, avanti"
+                            }
+                        )
                     }
                     OutlinedButton(onClick = vm::showHint, modifier = Modifier.weight(1f)) {
                         Text("Suggerimento")
@@ -527,7 +636,12 @@ fun ScenesDialog(
 // ---------------------------------------------------------------- 5. Modalità: training e autoplay
 
 @Composable
-fun ModeDialog(state: UiState, vm: RehearsalViewModel, onDismiss: () -> Unit) {
+fun ModeDialog(
+    state: UiState,
+    vm: RehearsalViewModel,
+    onRequestMicrophonePermission: () -> Unit,
+    onDismiss: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Modalità di prova") },
@@ -575,6 +689,91 @@ fun ModeDialog(state: UiState, vm: RehearsalViewModel, onDismiss: () -> Unit) {
                     }
                     Switch(checked = state.autoplay, onCheckedChange = vm::setAutoplay)
                 }
+                if (state.microphoneMode) {
+                    Text(
+                        "Durante la prova con microfono, l'avanzamento temporizzato dell'autoplay è sospeso.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                Text("Suggerimenti progressivi", fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Mostra aiuto durante le pause")
+                        Text(
+                            "I suggerimenti sono solo visivi e non valutano la corrispondenza col copione.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = state.automaticHintsEnabled,
+                        onCheckedChange = vm::setAutomaticHintsEnabled
+                    )
+                }
+                HintTimingControl(
+                    "Prima parola",
+                    state.hintTimings.firstWordSeconds,
+                    enabled = state.automaticHintsEnabled,
+                    maxSeconds = state.hintTimings.firstWordsSeconds - 1
+                ) { value ->
+                    vm.setHintTimings(
+                        state.hintTimings.copy(
+                            firstWordSeconds = value.coerceIn(1, state.hintTimings.firstWordsSeconds - 1)
+                        )
+                    )
+                }
+                HintTimingControl(
+                    "Prime parole",
+                    state.hintTimings.firstWordsSeconds,
+                    enabled = state.automaticHintsEnabled,
+                    minSeconds = state.hintTimings.firstWordSeconds + 1,
+                    maxSeconds = state.hintTimings.fullLineSeconds - 1
+                ) { value ->
+                    vm.setHintTimings(
+                        state.hintTimings.copy(
+                            firstWordsSeconds = value.coerceIn(
+                                state.hintTimings.firstWordSeconds + 1,
+                                state.hintTimings.fullLineSeconds - 1
+                            )
+                        )
+                    )
+                }
+                HintTimingControl(
+                    "Battuta completa",
+                    state.hintTimings.fullLineSeconds,
+                    enabled = state.automaticHintsEnabled,
+                    minSeconds = state.hintTimings.firstWordsSeconds + 1
+                ) { value ->
+                    vm.setHintTimings(
+                        state.hintTimings.copy(
+                            fullLineSeconds = value.coerceIn(state.hintTimings.firstWordsSeconds + 1, 60)
+                        )
+                    )
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Prova con microfono", fontWeight = FontWeight.Bold)
+                        Text(
+                            "Dopo la battuta degli altri, ascolta la tua risposta e avanza quando viene riconosciuta.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = state.microphoneMode,
+                        onCheckedChange = { enabled ->
+                            if (enabled) onRequestMicrophonePermission() else vm.setMicrophoneMode(false)
+                        }
+                    )
+                }
 
                 if (state.autoplay) {
                     Text("Ritmo", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
@@ -594,6 +793,33 @@ fun ModeDialog(state: UiState, vm: RehearsalViewModel, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Chiudi") } }
     )
+}
+
+@Composable
+private fun HintTimingControl(
+    label: String,
+    seconds: Int,
+    enabled: Boolean,
+    minSeconds: Int = 1,
+    maxSeconds: Int = 60,
+    onChange: (Int) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        TextButton(
+            onClick = { onChange((seconds - 1).coerceAtLeast(minSeconds)) },
+            enabled = enabled && seconds > minSeconds
+        ) { Text("−") }
+        Text("$seconds s", modifier = Modifier.padding(horizontal = 4.dp))
+        TextButton(
+            onClick = { onChange((seconds + 1).coerceAtMost(maxSeconds)) },
+            enabled = enabled && seconds < maxSeconds
+        ) { Text("+") }
+    }
 }
 
 // ---------------------------------------------------------------- 6. Voci dei personaggi
