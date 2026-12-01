@@ -1,9 +1,9 @@
 package it.tuoprogetto.copione
 
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.backgroundScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.TestScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -127,6 +127,6 @@ class ProgressiveHintManagerTest {
         assertTrue(HintTimings(4, 8, 12).isValid())
     }
 
-    private fun kotlinx.coroutines.test.TestScope.manager() =
+    private fun TestScope.manager() =
         ProgressiveHintManager(backgroundScope) { testScheduler.currentTime }
 }

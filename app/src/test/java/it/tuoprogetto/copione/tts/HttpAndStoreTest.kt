@@ -1,6 +1,10 @@
 package it.tuoprogetto.copione.tts
 
-import com.sun.net.httpserver.HttpServer
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -9,43 +13,60 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.net.InetSocketAddress
 
 /** Prova il vero trasporto HTTP e i due servizi contro un server locale che li imita. */
 class HttpAndStoreTest {
-    private lateinit var server: HttpServer
+    private lateinit var server: MockWebServer
+    private var serverStopped = false
     private val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val dirs = mutableListOf<File>()
     private lateinit var base: String
 
     @Before
     fun start() {
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/cognitiveservices/v1") { ex ->
-            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            seen += "AZ ${ex.requestHeaders.getFirst("Ocp-Apim-Subscription-Key")} ${ex.requestHeaders.getFirst("X-Microsoft-OutputFormat")} $body"
-            val ok = ex.requestHeaders.getFirst("Ocp-Apim-Subscription-Key") == "GOOD"
-            val out = if (ok) byteArrayOf(0x49, 0x44, 0x33, 4, 0) else "denied".toByteArray()
-            ex.sendResponseHeaders(if (ok) 200 else 401, out.size.toLong())
-            ex.responseBody.use { it.write(out) }
-        }
-        server.createContext("/v1/text-to-speech/") { ex ->
-            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            seen += "EL ${ex.requestURI} ${ex.requestHeaders.getFirst("xi-api-key")} $body"
-            val out = """{"detail":{"status":"quota_exceeded","message":"0 credits"}}""".toByteArray()
-            if (ex.requestHeaders.getFirst("xi-api-key") == "GOOD") {
-                val audio = byteArrayOf(1, 2, 3, 4)
-                ex.sendResponseHeaders(200, audio.size.toLong()); ex.responseBody.use { it.write(audio) }
-            } else {
-                ex.sendResponseHeaders(401, out.size.toLong()); ex.responseBody.use { it.write(out) }
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return when {
+                    request.path == "/cognitiveservices/v1" -> {
+                        val key = request.getHeader("Ocp-Apim-Subscription-Key")
+                        seen += "AZ $key ${request.getHeader("X-Microsoft-OutputFormat")} $body"
+                        val output = if (key == "GOOD") {
+                            byteArrayOf(0x49, 0x44, 0x33, 4, 0)
+                        } else {
+                            "denied".toByteArray()
+                        }
+                        MockResponse()
+                            .setResponseCode(if (key == "GOOD") 200 else 401)
+                            .setBody(Buffer().write(output))
+                    }
+
+                    request.path?.startsWith("/v1/text-to-speech/") == true -> {
+                        val key = request.getHeader("xi-api-key")
+                        seen += "EL ${request.path} $key $body"
+                        if (key == "GOOD") {
+                            MockResponse().setResponseCode(200).setBody(Buffer().write(byteArrayOf(1, 2, 3, 4)))
+                        } else {
+                            MockResponse()
+                                .setResponseCode(401)
+                                .setBody("""{"detail":{"status":"quota_exceeded","message":"0 credits"}}""")
+                        }
+                    }
+
+                    else -> MockResponse().setResponseCode(404)
+                }
             }
         }
         server.start()
-        base = "http://127.0.0.1:${server.address.port}"
+        base = server.url("/").toString().removeSuffix("/")
     }
 
     @After
-    fun stop() { server.stop(0); dirs.forEach { it.deleteRecursively() } }
+    fun stop() {
+        if (!serverStopped) server.shutdown()
+        dirs.forEach { it.deleteRecursively() }
+    }
 
     @Test
     fun azure_conServerVero() {
@@ -73,7 +94,8 @@ class HttpAndStoreTest {
 
     @Test
     fun serverIrraggiungibile_eNetworkError() {
-        server.stop(0)
+        server.shutdown()
+        serverStopped = true
         try { UrlConnectionTransport(500, 500).send("GET", "$base/x", emptyMap(), null); fail() }
         catch (e: TtsException) { assertEquals(TtsErrorKind.NETWORK, e.kind) }
         try { UrlConnectionTransport().send("GET", "non un indirizzo", emptyMap(), null); fail() }
