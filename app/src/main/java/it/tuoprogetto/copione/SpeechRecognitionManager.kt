@@ -278,7 +278,6 @@ class SpeechRecognitionManager internal constructor(
             completedSessionId = id
             _state.value = _state.value.copy(
                 phase = RecognitionPhase.ERROR,
-                partialText = "",
                 error = message,
                 speechActive = false
             )
