@@ -63,12 +63,18 @@ class LineMatcherTest {
     @Test
     fun actorCanRepeatAfterLowScoreAndPassOnTheNextAttempt() {
         val session = LineVerificationSession("uno due tre quattro cinque sei sette otto nove dieci")
-        session.submitFinal("uno due tre quattro cinque sei sette otto parole dieci")
+        assertFalse(session.submitFinal("uno due tre quattro cinque sei sette parole frase dieci"))
+        assertEquals(80, session.state.result?.scorePercent)
+        assertFalse(session.state.advanced)
+
         session.repeatFromStart()
 
         assertEquals("", session.state.transcript)
+        assertEquals("", session.state.partialTranscript)
         assertNull(session.state.result)
         assertTrue(session.submitFinal("uno due tre quattro cinque sei sette otto nove dieci"))
+        assertEquals(100, session.state.result?.scorePercent)
+        assertEquals("uno due tre quattro cinque sei sette otto nove dieci", session.state.transcript)
         assertTrue(session.state.autoAdvanced)
     }
 

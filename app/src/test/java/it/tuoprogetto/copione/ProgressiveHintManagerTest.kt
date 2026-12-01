@@ -94,14 +94,39 @@ class ProgressiveHintManagerTest {
         assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
 
         manager.onRecognitionError(8L)
+        assertFalse(manager.state.value.timerRunning)
+        assertEquals(0L, manager.state.value.elapsedSilenceMillis)
         advanceTimeBy(5_000)
         assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
+        assertFalse(manager.state.value.timerRunning)
+
         manager.onRecognizerReady(8L)
         runCurrent()
+        assertTrue(manager.state.value.timerRunning)
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
         advanceTimeBy(4_000)
         runCurrent()
 
         assertEquals(HintLevel.FIRST_WORDS, manager.state.value.level)
+
+        manager.begin(9L, "Una nuova battuta", enabled = true, HintTimings())
+        assertEquals(HintLevel.NONE, manager.state.value.level)
+        assertFalse(manager.state.value.timerRunning)
+        manager.onRecognizerReady(8L)
+        runCurrent()
+        assertFalse(manager.state.value.timerRunning)
+
+        manager.onRecognizerReady(9L)
+        runCurrent()
+        assertTrue(manager.state.value.timerRunning)
+        manager.cancel()
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertNull(manager.state.value.lineId)
+        assertEquals(HintLevel.NONE, manager.state.value.level)
+        assertFalse(manager.state.value.timerRunning)
     }
 
     @Test
