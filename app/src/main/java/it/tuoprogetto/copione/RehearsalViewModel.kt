@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,6 +77,11 @@ data class UiState(
     val autoSpeed: AutoSpeed = AutoSpeed.NORMALE,
     /** Quanto dura l'attesa automatica in corso (0 = si aspetta il tocco). Serve alla barra di avanzamento. */
     val autoWaitMillis: Long = 0L,
+    val microphoneMode: Boolean = false,
+    val recognition: RecognitionState = RecognitionState(),
+    val automaticHintsEnabled: Boolean = true,
+    val hintTimings: HintTimings = HintTimings(),
+    val progressiveHint: ProgressiveHintState = ProgressiveHintState(),
 
     // ---- voci
     val voices: Map<String, CharacterVoice> = emptyMap(),
@@ -99,12 +105,16 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
             studyMode = enumSetting("modo", StudyMode.values(), StudyMode.NASCONDI),
             trainingLevel = enumSetting("difficolta", TrainingLevel.values(), TrainingLevel.MEDIO),
             autoplay = settings.getBoolean("autoplay", false),
-            autoSpeed = enumSetting("ritmo", AutoSpeed.values(), AutoSpeed.NORMALE)
+            autoSpeed = enumSetting("ritmo", AutoSpeed.values(), AutoSpeed.NORMALE),
+            automaticHintsEnabled = settings.getBoolean("suggerimentiAutomatici", true),
+            hintTimings = loadHintTimings()
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val player = SpeechPlayer(app)
+    private val speechRecognition = SpeechRecognitionManager(app)
+    private val progressiveHints = ProgressiveHintManager(viewModelScope)
 
     // Voci cloud. La configurazione (con le chiavi) e l'audio generato stanno in una cartella che
     // Android non include nei backup su Google.
@@ -131,6 +141,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
     private var autoJob: Job? = null
     private var userDone: CompletableDeferred<Unit>? = null
+    private var activeTurnId = 0L
 
     // Toni di voce: ogni personaggio ne ha uno leggermente diverso, così si distinguono.
     private val womenPitches = listOf(1.15f, 1.3f, 1.05f, 1.22f)
@@ -140,6 +151,16 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     private val maleNamesEndingInA = setOf("LUCA", "ANDREA", "NICOLA", "GIANLUCA", "ELIA", "MATTIA")
 
     init {
+        viewModelScope.launch {
+            speechRecognition.state.collect { recognition ->
+                _state.update { it.copy(recognition = recognition) }
+            }
+        }
+        viewModelScope.launch {
+            progressiveHints.state.collect { hint ->
+                _state.update { it.copy(progressiveHint = hint) }
+            }
+        }
         speaker.onProblem = { e ->
             val suffix = if (speaker.fallbackToPhone) " Uso la voce del telefono." else ""
             _state.update { it.copy(cloud = it.cloud.copy(notice = (e.message ?: "Voce cloud non disponibile.") + suffix)) }
@@ -158,6 +179,15 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     private fun <E : Enum<E>> enumSetting(key: String, values: Array<E>, default: E): E {
         val saved = settings.getString(key, null)
         return values.firstOrNull { it.name == saved } ?: default
+    }
+
+    private fun loadHintTimings(): HintTimings {
+        val saved = HintTimings(
+            firstWordSeconds = settings.getInt(KEY_HINT_FIRST_WORD, 4),
+            firstWordsSeconds = settings.getInt(KEY_HINT_FIRST_WORDS, 8),
+            fullLineSeconds = settings.getInt(KEY_HINT_FULL_LINE, 12)
+        )
+        return saved.takeIf { it.isValid() } ?: HintTimings()
     }
 
     // ---------- Copioni salvati ----------
@@ -335,7 +365,14 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun showHint() = _state.update { it.copy(hintShown = true) }
+    fun showHint() {
+        val s = _state.value
+        val line = s.script?.lines?.getOrNull(s.currentIndex)
+        if (s.microphoneMode && s.waitingForMe && line != null) {
+            progressiveHints.showManualHint(activeTurnId)
+        }
+        _state.update { it.copy(hintShown = true) }
+    }
 
     fun jumpTo(index: Int) {
         stopEverything()
@@ -365,7 +402,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
             // Se in questo momento sto aspettando la mia battuta, il conto alla rovescia parte subito
             val s = _state.value
             val line = s.script?.lines?.getOrNull(s.currentIndex)
-            if (s.playing && s.waitingForMe && line != null) startAutoTimer(line)
+            if (!s.microphoneMode && s.playing && s.waitingForMe && line != null) startAutoTimer(line)
         }
     }
 
@@ -374,11 +411,104 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(autoSpeed = speed) }
         val s = _state.value
         val line = s.script?.lines?.getOrNull(s.currentIndex)
+        if (s.autoplay && !s.microphoneMode && s.playing && s.waitingForMe && line != null) startAutoTimer(line)
+    }
+
+    fun setMicrophoneMode(enabled: Boolean) {
+        if (!enabled) {
+            speechRecognition.cancel()
+            progressiveHints.cancel()
+            _state.update { it.copy(microphoneMode = false) }
+            val s = _state.value
+            val line = s.script?.lines?.getOrNull(s.currentIndex)
+            if (s.autoplay && s.playing && s.waitingForMe && line != null) startAutoTimer(line)
+            return
+        }
+
+        if (!speechRecognition.isAvailable) {
+            val message = "Il riconoscimento vocale non è disponibile su questo dispositivo."
+            speechRecognition.reportError(message)
+            progressiveHints.onRecognitionCancelled(activeTurnId)
+            _state.update { it.copy(microphoneMode = false, error = message) }
+            return
+        }
+        if (!speechRecognition.hasRecordAudioPermission) {
+            val message = "Permesso microfono non concesso."
+            speechRecognition.reportError(message)
+            progressiveHints.onRecognitionCancelled(activeTurnId)
+            _state.update { it.copy(microphoneMode = false, error = message) }
+            return
+        }
+
+        _state.update { it.copy(microphoneMode = true, error = null) }
+        stopAutoTimer()
+        val s = _state.value
+        if (s.playing && s.waitingForMe) {
+            userDone?.let { startListeningForTurn(activeTurnId, it) }
+        }
+    }
+
+    fun onMicrophonePermissionDenied() {
+        val message = "Permesso microfono non concesso."
+        speechRecognition.reportError(message)
+        progressiveHints.onRecognitionCancelled(activeTurnId)
+        _state.update { it.copy(microphoneMode = false, error = message) }
+        val s = _state.value
+        val line = s.script?.lines?.getOrNull(s.currentIndex)
         if (s.autoplay && s.playing && s.waitingForMe && line != null) startAutoTimer(line)
+    }
+
+    fun canUseSpeechRecognition(): Boolean = speechRecognition.isAvailable
+
+    fun setAutomaticHintsEnabled(enabled: Boolean) {
+        settings.edit().putBoolean("suggerimentiAutomatici", enabled).apply()
+        _state.update { it.copy(automaticHintsEnabled = enabled) }
+        updateCurrentHintSession()
+    }
+
+    fun setHintTimings(timings: HintTimings) {
+        if (!timings.isValid()) {
+            _state.update { it.copy(error = "Gli intervalli dei suggerimenti devono essere crescenti e positivi.") }
+            return
+        }
+        settings.edit()
+            .putInt(KEY_HINT_FIRST_WORD, timings.firstWordSeconds)
+            .putInt(KEY_HINT_FIRST_WORDS, timings.firstWordsSeconds)
+            .putInt(KEY_HINT_FULL_LINE, timings.fullLineSeconds)
+            .apply()
+        _state.update { it.copy(hintTimings = timings) }
+        updateCurrentHintSession()
+    }
+
+    private fun updateCurrentHintSession() {
+        val s = _state.value
+        val line = s.script?.lines?.getOrNull(s.currentIndex) ?: return
+        if (!s.waitingForMe || !s.microphoneMode) return
+        progressiveHints.begin(
+            activeTurnId,
+            line.spokenText,
+            s.automaticHintsEnabled,
+            s.hintTimings
+        )
+    }
+
+    fun retryRecognition() {
+        if (!_state.value.microphoneMode) return
+        userDone?.let { startListeningForTurn(activeTurnId, it) }
+    }
+
+    fun cancelRecognition() {
+        speechRecognition.cancel()
+        progressiveHints.onRecognitionCancelled(activeTurnId)
+    }
+
+    fun stopRecognition() {
+        speechRecognition.stopListening()
     }
 
     /** Fa partire il conto alla rovescia: allo scadere si passa alla battuta successiva. */
     private fun startAutoTimer(line: ScriptLine) {
+        if (_state.value.microphoneMode) return
         val done = userDone ?: return
         val wait = Pacing.estimateMillis(line, _state.value.autoSpeed)
         autoJob?.cancel()
@@ -549,18 +679,26 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                     // Tocca a me: aspetto il tocco su "Fatto, avanti" oppure, con l'autoplay,
                     // che passi il tempo stimato dal testo della mia battuta.
                     val d = CompletableDeferred<Unit>()
+                    activeTurnId++
+                    val turnId = activeTurnId
                     userDone = d
                     _state.update { it.copy(waitingForMe = true) }
-                    if (_state.value.autoplay) startAutoTimer(line)
+                    if (_state.value.microphoneMode) {
+                        startListeningForTurn(turnId, d)
+                    } else if (_state.value.autoplay) {
+                        startAutoTimer(line)
+                    }
                     d.await()
                     stopAutoTimer()
                 } else if (line.spokenText.isNotBlank()) {
                     // Battuta di un altro: la legge la voce scelta per quel personaggio
                     try {
+                        if (_state.value.microphoneMode) speechRecognition.waitingForTts()
                         speakAs(who, line.spokenText)
                     } catch (e: TtsException) {
                         // il servizio cloud non funziona e il ripiego sulla voce del telefono è disattivato
                         _state.update { it.copy(playing = false, waitingForMe = false, error = e.message) }
+                        speechRecognition.cancel()
                         return@launch
                     }
                 }
@@ -569,12 +707,53 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 it.copy(playing = false, waitingForMe = false, autoWaitMillis = 0L, currentIndex = active.first())
             }
+            userDone = null
+            activeTurnId++
+        }
+    }
+
+    private fun startListeningForTurn(turnId: Long, done: CompletableDeferred<Unit>) {
+        if (!_state.value.microphoneMode || activeTurnId != turnId || userDone !== done || done.isCompleted) return
+        val current = _state.value
+        val line = current.script?.lines?.getOrNull(current.currentIndex) ?: return
+        progressiveHints.begin(
+            turnId,
+            line.spokenText,
+            current.automaticHintsEnabled,
+            current.hintTimings
+        )
+        val started = speechRecognition.startListening(
+            onEvent = { event ->
+                if (activeTurnId != turnId || userDone !== done) return@startListening
+                when (event) {
+                    RecognitionEvent.Ready -> progressiveHints.onRecognizerReady(turnId)
+                    RecognitionEvent.SpeechStarted -> progressiveHints.onSpeechStarted(turnId)
+                    is RecognitionEvent.AudioLevel -> Unit
+                    RecognitionEvent.SpeechEnded -> progressiveHints.onSpeechEnded(turnId)
+                    is RecognitionEvent.PartialResult -> progressiveHints.onPartialResult(turnId, event.text)
+                    is RecognitionEvent.FinalResult -> progressiveHints.onRecognitionCompleted(turnId)
+                    is RecognitionEvent.Failure -> progressiveHints.onRecognitionError(turnId)
+                }
+            }
+        ) {
+            if (activeTurnId != turnId || userDone !== done) return@startListening
+            progressiveHints.onRecognitionCompleted(turnId)
+            stopAutoTimer()
+            done.complete(Unit)
+        }
+        if (!started && speechRecognition.state.value.phase == RecognitionPhase.ERROR) {
+            progressiveHints.onRecognitionError(turnId)
         }
     }
 
     /** "Ho detto la mia battuta": si passa alla successiva. */
     fun userFinished() {
-        userDone?.complete(Unit)
+        val done = userDone ?: return
+        if (done.complete(Unit)) {
+            speechRecognition.cancel()
+            progressiveHints.onRecognitionCancelled(activeTurnId)
+            stopAutoTimer()
+        }
     }
 
     fun pause() {
@@ -583,6 +762,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun stopEverything() {
+        activeTurnId++
         job?.cancel()
         job = null
         autoJob?.cancel()
@@ -591,12 +771,16 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         prefetchJob?.cancel()
         prefetchJob = null
         speaker.stop()
+        speechRecognition.cancel()
+        progressiveHints.cancel()
     }
 
     override fun onCleared() {
         stopEverything()
         prepJob?.cancel()
         voicesJob?.cancel()
+        speechRecognition.release()
+        progressiveHints.cancel()
         player.shutdown()
     }
 
@@ -881,6 +1065,9 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         /** Quante battute degli altri si preparano in anticipo, e in quante righe seguenti si cercano. */
         const val PREFETCH_COUNT = 3
         const val PREFETCH_WINDOW = 30
+        const val KEY_HINT_FIRST_WORD = "suggerimentoPrimaParolaSecondi"
+        const val KEY_HINT_FIRST_WORDS = "suggerimentoPrimeParoleSecondi"
+        const val KEY_HINT_FULL_LINE = "suggerimentoBattutaCompletaSecondi"
 
         const val NO_VOICE_MESSAGE = "Voce italiana non disponibile. Installala da Impostazioni > " +
             "Gestione generale > Sintesi vocale."

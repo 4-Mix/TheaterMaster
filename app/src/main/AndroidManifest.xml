@@ -3,11 +3,15 @@
 
     <!-- Per le voci realistiche (Azure, ElevenLabs): l'audio si scarica dal servizio -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Necessario da Android 11 per usare il sintetizzatore vocale -->
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
