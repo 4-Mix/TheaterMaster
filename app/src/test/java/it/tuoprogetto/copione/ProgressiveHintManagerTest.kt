@@ -84,6 +84,27 @@ class ProgressiveHintManagerTest {
     }
 
     @Test
+    fun keepsProgressiveHintLevelAcrossRecognitionRetries() = runTest {
+        val manager = manager()
+        manager.begin(8L, "Questa è una battuta lunga", enabled = true, HintTimings())
+        manager.onRecognizerReady(8L)
+        runCurrent()
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
+
+        manager.onRecognitionError(8L)
+        advanceTimeBy(5_000)
+        assertEquals(HintLevel.FIRST_WORD, manager.state.value.level)
+        manager.onRecognizerReady(8L)
+        runCurrent()
+        advanceTimeBy(4_000)
+        runCurrent()
+
+        assertEquals(HintLevel.FIRST_WORDS, manager.state.value.level)
+    }
+
+    @Test
     fun manualHintIsNotAutomaticAndEmptyLineDoesNotStartTimer() = runTest {
         val manager = manager()
         manager.begin(4L, "Questa è la battuta", enabled = false, HintTimings())

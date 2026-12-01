@@ -2,7 +2,6 @@ package it.tuoprogetto.copione
 
 import java.text.Normalizer
 import java.util.Locale
-import kotlin.math.roundToInt
 
 enum class WordDifferenceType {
     MISSING,
@@ -42,7 +41,7 @@ object LineMatcher {
     private val whitespacePattern = Regex("\\s+")
     private val combiningMarksPattern = Regex("\\p{M}+")
 
-    private data class Token(val text: String, val normalized: String, val start: Int, val end: Int)
+    private data class Token(val text: String, val normalized: String, val end: Int)
 
     fun compare(expected: String, recognized: String): LineMatchResult {
         val expectedTokens = tokens(expected)
@@ -101,7 +100,7 @@ object LineMatcher {
         val score = if (expectedTokens.isEmpty()) {
             0
         } else {
-            ((expectedTokens.size - distance).coerceAtLeast(0) * 100.0 / expectedTokens.size).roundToInt()
+            ((expectedTokens.size - distance).coerceAtLeast(0) * 100.0 / expectedTokens.size).toInt()
         }
         return LineMatchResult(
             scorePercent = score,
@@ -141,7 +140,7 @@ object LineMatcher {
             "$oldText $newText"
         } else {
             val suffixStart = newTokens[overlap - 1].end
-            "$oldText ${newText.substring(suffixStart).trimStart()}"
+            "$oldText${newText.substring(suffixStart)}"
         }.trim()
 
         if (expected.isBlank()) return merged
@@ -158,7 +157,6 @@ object LineMatcher {
             Token(
                 text = match.value,
                 normalized = normalize(match.value),
-                start = match.range.first,
                 end = match.range.last + 1
             )
         }.toList()
@@ -184,7 +182,8 @@ class LineVerificationSession(
         if (!state.advanced) {
             state = state.copy(
                 partialTranscript = "",
-                previewTranscript = state.transcript
+                previewTranscript = state.transcript,
+                result = null
             )
         }
         return state

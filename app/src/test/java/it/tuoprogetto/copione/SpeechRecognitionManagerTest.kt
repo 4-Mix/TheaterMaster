@@ -63,12 +63,16 @@ class SpeechRecognitionManagerTest {
         var finalCount = 0
 
         assertTrue(manager.startListening { finalCount++ })
-        driver.callbacks!!.onError("Timeout")
+        val firstCallbacks = driver.callbacks!!
+        firstCallbacks.onPartial("Risultato parziale")
+        firstCallbacks.onError("Timeout")
         assertEquals(RecognitionPhase.ERROR, manager.state.value.phase)
         assertEquals("Timeout", manager.state.value.error)
+        assertEquals("Risultato parziale", manager.state.value.partialText)
         assertEquals(0, finalCount)
 
         assertTrue(manager.startListening { finalCount++ })
+        assertEquals("", manager.state.value.partialText)
         driver.callbacks!!.onResults("Risposta")
         assertEquals(1, finalCount)
     }

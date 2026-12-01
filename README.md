@@ -107,10 +107,13 @@ per saltare l'attesa. Con l'autoplay spento resta il comportamento manuale.
 In **Modalità** puoi attivare **Prova con microfono**. L'app chiede il permesso microfono solo quando
 attivi questa opzione e usa il servizio di riconoscimento vocale disponibile sul dispositivo in
 lingua italiana (`it-IT`). Dopo che la voce degli altri personaggi ha terminato la riproduzione,
-l'app ascolta la tua battuta e passa alla successiva quando riceve un risultato definitivo.
-Puoi vedere la trascrizione, terminare o annullare l'ascolto, riprovare dopo un errore oppure
-avanzare manualmente. In questa modalità l'autoplay temporizzato è sospeso; la trascrizione non
-viene confrontata con il copione e non è fornita una valutazione della recitazione.
+l'app ascolta la tua battuta. La modalità **Allenamento** è attiva per impostazione predefinita:
+confronta il risultato definitivo con il copione e avanza automaticamente dal punteggio dell'85%
+in su. Se il punteggio è inferiore, mostra le parole mancanti, aggiunte o sostituite e puoi
+continuare la trascrizione, ripetere la battuta o usare **Prosegui comunque**. Le parole parziali
+riconosciute restano disponibili tra i tentativi. Puoi terminare o annullare l'ascolto; in modalità
+Allenamento l'avanzamento manuale resta sempre disponibile. L'autoplay temporizzato è sospeso.
+La corrispondenza è un aiuto per l'esercizio, non una valutazione della recitazione.
 
 Nella schermata **Modalità di prova** puoi attivare i **Suggerimenti progressivi**: dopo 4, 8 e 12
 secondi di silenzio vengono mostrati rispettivamente la prima parola, le prime quattro parole e la
@@ -231,6 +234,7 @@ app/src/main/java/it/tuoprogetto/copione/
     Training.kt                 modalità Mostra / Nascondi / Training e scelta delle parole nascoste
     SpeechPlayer.kt             sintetizzatore vocale del telefono
     SpeechRecognitionManager.kt riconoscimento vocale Android per la prova con microfono
+    LineMatcher.kt              confronto tra trascrizione e battuta e gestione degli esiti
     ProgressiveHintManager.kt suggerimenti visivi temporizzati durante la prova con microfono
     CloudState.kt               stato delle voci cloud mostrato nelle schermate
     tts/TtsConfig.kt            lettura e controllo del file tts-config.json

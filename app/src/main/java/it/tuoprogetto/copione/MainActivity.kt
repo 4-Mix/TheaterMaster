@@ -419,7 +419,13 @@ fun RehearsalScreen(
                             RecognitionPhase.WAITING_FOR_TTS -> "Attendo che termini la battuta precedente…"
                             RecognitionPhase.LISTENING -> "● Ascolto la tua battuta"
                             RecognitionPhase.PROCESSING -> "Elaboro il riconoscimento…"
-                            RecognitionPhase.COMPLETED -> "Battuta riconosciuta."
+                            RecognitionPhase.COMPLETED -> if (
+                                state.lineVerificationEnabled && !state.lineVerification.autoAdvanced
+                            ) {
+                                "Trascrizione pronta: verifica il risultato o riprova."
+                            } else {
+                                "Battuta riconosciuta."
+                            }
                             RecognitionPhase.ERROR -> "Riconoscimento non riuscito."
                             RecognitionPhase.IDLE -> "Riconoscimento in attesa."
                         },
@@ -436,11 +442,41 @@ fun RehearsalScreen(
                             color = MaterialTheme.colorScheme.secondary
                         )
                     }
-                    recognition.partialText.takeIf { it.isNotBlank() }?.let {
-                        Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    recognition.finalText.takeIf { it.isNotBlank() }?.let {
-                        Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
+                    if (state.lineVerificationEnabled) {
+                        state.lineVerification.previewTranscript.takeIf { it.isNotBlank() }?.let {
+                            Text("Trascrizione: $it", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        state.lineVerification.result?.let { result ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "${if (recognition.phase == RecognitionPhase.ERROR) "Corrispondenza parziale" else "Corrispondenza"}: ${result.scorePercent}% (soglia ${LineMatcher.DEFAULT_THRESHOLD_PERCENT}%)",
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (result.scorePercent >= LineMatcher.DEFAULT_THRESHOLD_PERCENT) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    }
+                                )
+                                result.differences.forEach { difference ->
+                                    Text(
+                                        when (difference.type) {
+                                            WordDifferenceType.MISSING -> "Mancante: ${difference.expectedWord}"
+                                            WordDifferenceType.ADDED -> "Aggiunta: ${difference.recognizedWord}"
+                                            WordDifferenceType.REPLACED ->
+                                                "Sostituita: ${difference.expectedWord} → ${difference.recognizedWord}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        recognition.partialText.takeIf { it.isNotBlank() }?.let {
+                            Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        recognition.finalText.takeIf { it.isNotBlank() }?.let {
+                            Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
+                        }
                     }
                     recognition.error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error)
@@ -476,8 +512,39 @@ fun RehearsalScreen(
                         }
                         RecognitionPhase.PROCESSING ->
                             TextButton(onClick = vm::cancelRecognition) { Text("Annulla") }
-                        RecognitionPhase.ERROR, RecognitionPhase.IDLE ->
-                            OutlinedButton(onClick = onRequestMicrophonePermission) { Text("Riprova ascolto") }
+                        RecognitionPhase.ERROR, RecognitionPhase.IDLE -> {
+                            val canContinue = state.lineVerification.transcript.isNotBlank()
+                            if (state.lineVerificationEnabled && canContinue) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = vm::continueRecognition,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Continua") }
+                                    TextButton(
+                                        onClick = vm::repeatRecognition,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Ripeti battuta") }
+                                }
+                            } else {
+                                OutlinedButton(onClick = vm::continueRecognition) {
+                                    Text("Riprova ascolto")
+                                }
+                            }
+                        }
+                        RecognitionPhase.COMPLETED -> {
+                            if (state.lineVerificationEnabled && !state.lineVerification.autoAdvanced) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = vm::continueRecognition,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Continua") }
+                                    TextButton(
+                                        onClick = vm::repeatRecognition,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Ripeti battuta") }
+                                }
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -488,6 +555,7 @@ fun RehearsalScreen(
                     Button(onClick = vm::userFinished, modifier = Modifier.weight(1f)) {
                         Text(
                             when {
+                                state.microphoneMode && state.lineVerificationEnabled -> "Prosegui comunque"
                                 state.microphoneMode -> "Avanti manualmente"
                                 state.autoWaitMillis > 0 -> "Avanti subito"
                                 else -> "Fatto, avanti"
@@ -772,6 +840,24 @@ fun ModeDialog(
                         onCheckedChange = { enabled ->
                             if (enabled) onRequestMicrophonePermission() else vm.setMicrophoneMode(false)
                         }
+                    )
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Allenamento · verifica battuta", fontWeight = FontWeight.Bold)
+                        Text(
+                            "Con il microfono, avanza automaticamente dal risultato finale se la corrispondenza è almeno ${LineMatcher.DEFAULT_THRESHOLD_PERCENT}%. Puoi sempre proseguire manualmente.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = state.lineVerificationEnabled,
+                        onCheckedChange = vm::setLineVerificationEnabled
                     )
                 }
 
