@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -422,111 +423,6 @@ fun RehearsalScreen(
 
                     if (state.waitingForMe) {
                         Text("Tocca a te!", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        if (state.microphoneMode) {
-                            val recognition = state.recognition
-                            Text(
-                                when (recognition.phase) {
-                                    RecognitionPhase.WAITING_FOR_TTS -> "Attendo che termini la battuta precedente…"
-                                    RecognitionPhase.LISTENING -> "● Ascolto la tua battuta"
-                                    RecognitionPhase.PROCESSING -> "Elaboro il riconoscimento…"
-                                    RecognitionPhase.COMPLETED -> if (
-                                        state.lineVerificationEnabled && !state.lineVerification.autoAdvanced
-                                    ) {
-                                        "Trascrizione pronta: verifica il risultato o riprova."
-                                    } else {
-                                        "Battuta riconosciuta."
-                                    }
-                                    RecognitionPhase.ERROR -> when {
-                                        recognition.retrying -> "Rilevato silenzio: riavvio ascolto…"
-                                        recognition.recoverable ->
-                                            "Ascolto in pausa; i suggerimenti continuano. Puoi riattivare il microfono."
-                                        else -> "Riconoscimento non riuscito."
-                                    }
-                                    RecognitionPhase.IDLE -> "Riconoscimento in attesa."
-                                },
-                                color = if (recognition.phase == RecognitionPhase.LISTENING) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                            if (recognition.phase == RecognitionPhase.LISTENING) {
-                                Text(
-                                    if (state.progressiveHint.speechActive) "Voce rilevata" else "In attesa della tua battuta",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                            if (state.lineVerificationEnabled) {
-                                state.lineVerification.previewTranscript.takeIf { it.isNotBlank() }?.let {
-                                    Text("Trascrizione: $it", style = MaterialTheme.typography.bodyMedium)
-                                }
-                                state.lineVerification.result?.let { result ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            "${if (recognition.phase == RecognitionPhase.ERROR) "Corrispondenza parziale" else "Corrispondenza"}: ${result.scorePercent}% (soglia ${LineMatcher.DEFAULT_THRESHOLD_PERCENT}%)",
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (result.scorePercent >= LineMatcher.DEFAULT_THRESHOLD_PERCENT) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.error
-                                            }
-                                        )
-                                        result.differences.forEach { difference ->
-                                            Text(
-                                                when (difference.type) {
-                                                    WordDifferenceType.MISSING -> "Mancante: ${difference.expectedWord}"
-                                                    WordDifferenceType.ADDED -> "Aggiunta: ${difference.recognizedWord}"
-                                                    WordDifferenceType.REPLACED ->
-                                                        "Sostituita: ${difference.expectedWord} → ${difference.recognizedWord}"
-                                                },
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                recognition.partialText.takeIf { it.isNotBlank() }?.let {
-                                    Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
-                                }
-                                recognition.finalText.takeIf { it.isNotBlank() }?.let {
-                                    Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
-                                }
-                            }
-                            recognition.error?.let {
-                                Text(it, color = MaterialTheme.colorScheme.error)
-                            }
-                            state.progressiveHint.suggestion?.let { suggestion ->
-                                Card(
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            if (state.progressiveHint.isAutomatic) {
-                                                "Suggerimento progressivo · ${state.progressiveHint.level.label}"
-                                            } else {
-                                                "Suggerimento"
-                                            },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(suggestion)
-                                    }
-                                }
-                            }
-                            if (state.automaticHintsEnabled) {
-                                Text(
-                                    "I tempi dei suggerimenti sono una stima basata sugli eventi vocali del riconoscitore.",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
                     }
                     if (state.autoWaitMillis > 0) {
                         AutoProgress(state.currentIndex, state.autoWaitMillis)
@@ -534,6 +430,113 @@ fun RehearsalScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MicrophoneFeedback(state: UiState) {
+    val recognition = state.recognition
+    Text(
+        when (recognition.phase) {
+            RecognitionPhase.WAITING_FOR_TTS -> "Attendo che termini la battuta precedente…"
+            RecognitionPhase.LISTENING -> "● Ascolto la tua battuta"
+            RecognitionPhase.PROCESSING -> "Elaboro il riconoscimento…"
+            RecognitionPhase.COMPLETED -> if (
+                state.lineVerificationEnabled && !state.lineVerification.autoAdvanced
+            ) {
+                "Trascrizione pronta: verifica il risultato o riprova."
+            } else {
+                "Battuta riconosciuta."
+            }
+            RecognitionPhase.ERROR -> when {
+                recognition.retrying -> "Rilevato silenzio: riavvio ascolto…"
+                recognition.recoverable ->
+                    "Ascolto in pausa; i suggerimenti continuano. Puoi riattivare il microfono."
+                else -> "Riconoscimento non riuscito."
+            }
+            RecognitionPhase.IDLE -> "Riconoscimento in attesa."
+        },
+        color = if (recognition.phase == RecognitionPhase.LISTENING) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+    )
+    if (recognition.phase == RecognitionPhase.LISTENING) {
+        Text(
+            if (state.progressiveHint.speechActive) "Voce rilevata" else "In attesa della tua battuta",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
+    }
+    if (state.lineVerificationEnabled) {
+        state.lineVerification.previewTranscript.takeIf { it.isNotBlank() }?.let {
+            Text("Trascrizione: $it", style = MaterialTheme.typography.bodyMedium)
+        }
+        state.lineVerification.result?.let { result ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "${if (recognition.phase == RecognitionPhase.ERROR) "Corrispondenza parziale" else "Corrispondenza"}: ${result.scorePercent}% (soglia ${LineMatcher.DEFAULT_THRESHOLD_PERCENT}%)",
+                    fontWeight = FontWeight.Bold,
+                    color = if (result.scorePercent >= LineMatcher.DEFAULT_THRESHOLD_PERCENT) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
+                )
+                result.differences.forEach { difference ->
+                    Text(
+                        when (difference.type) {
+                            WordDifferenceType.MISSING -> "Mancante: ${difference.expectedWord}"
+                            WordDifferenceType.ADDED -> "Aggiunta: ${difference.recognizedWord}"
+                            WordDifferenceType.REPLACED ->
+                                "Sostituita: ${difference.expectedWord} → ${difference.recognizedWord}"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+    } else {
+        recognition.partialText.takeIf { it.isNotBlank() }?.let {
+            Text("In ascolto: $it", style = MaterialTheme.typography.bodyMedium)
+        }
+        recognition.finalText.takeIf { it.isNotBlank() }?.let {
+            Text("Riconosciuto: $it", fontWeight = FontWeight.Medium)
+        }
+    }
+    recognition.error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error)
+    }
+    state.progressiveHint.suggestion?.let { suggestion ->
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    if (state.progressiveHint.isAutomatic) {
+                        "Suggerimento progressivo · ${state.progressiveHint.level.label}"
+                    } else {
+                        "Suggerimento"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(suggestion)
+            }
+        }
+    }
+    if (state.automaticHintsEnabled) {
+        Text(
+            "I tempi dei suggerimenti sono una stima basata sugli eventi vocali del riconoscitore.",
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 
@@ -548,6 +551,16 @@ private fun RehearsalActionBar(state: UiState, vm: RehearsalViewModel) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (state.waitingForMe && state.microphoneMode) {
+                // Trascrizione, punteggio, differenze e suggerimenti restano sempre in vista
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MicrophoneFeedback(state)
+                }
                 val recognition = state.recognition
                 when (recognition.phase) {
                     RecognitionPhase.LISTENING ->

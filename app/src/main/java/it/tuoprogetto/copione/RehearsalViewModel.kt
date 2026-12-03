@@ -149,6 +149,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
     private var recognitionAttemptId = 0L
     private var recognitionRetryJob: Job? = null
     private var automaticRecognitionRetries = 0
+    private var lowScoreAutoContinues = 0
 
     // Toni di voce: ogni personaggio ne ha uno leggermente diverso, così si distinguono.
     private val womenPitches = listOf(1.15f, 1.3f, 1.05f, 1.22f)
@@ -537,6 +538,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         ) return
         cancelRecognitionRetry()
         automaticRecognitionRetries = 0
+        lowScoreAutoContinues = 0
         userDone?.let { startListeningForTurn(activeTurnId, it) }
     }
 
@@ -547,6 +549,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
         cancelRecognitionRetry()
         recognitionAttemptId++
         automaticRecognitionRetries = 0
+        lowScoreAutoContinues = 0
         lineVerificationSession?.repeatFromStart()?.let { verification ->
             _state.update { it.copy(lineVerification = verification) }
         }
@@ -760,6 +763,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                     recognitionAttemptId++
                     cancelRecognitionRetry()
                     automaticRecognitionRetries = 0
+                    lowScoreAutoContinues = 0
                     val turnId = activeTurnId
                     userDone = d
                     lineVerificationSession = if (
@@ -880,6 +884,12 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
                     done.complete(Unit)
                 } else {
                     progressiveHints.onRecognitionCancelled(turnId)
+                    // Il riconoscitore spesso chiude l'ascolto alla prima pausa: se il testo è
+                    // ancora incompleto, riprendo una volta da solo tenendo quanto già detto.
+                    if (lowScoreAutoContinues < MAX_LOW_SCORE_AUTO_CONTINUES) {
+                        lowScoreAutoContinues++
+                        scheduleRecognitionRetry(turnId, done, attemptId)
+                    }
                 }
             } else {
                 progressiveHints.onRecognitionCompleted(turnId)
@@ -1258,6 +1268,7 @@ class RehearsalViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val MAX_AUTOMATIC_RECOGNITION_RETRIES = 3
+        const val MAX_LOW_SCORE_AUTO_CONTINUES = 1
         const val MIN_RECOGNITION_RETRY_INTERVAL_MILLIS = 1_000L
 
         /** Quante battute degli altri si preparano in anticipo, e in quante righe seguenti si cercano. */
